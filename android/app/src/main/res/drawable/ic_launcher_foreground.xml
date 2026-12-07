@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A ring and a play triangle, inside the adaptive icon's safe zone. -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFF4E45"
+        android:strokeWidth="5"
+        android:pathData="M54,54m-26,0a26,26 0,1 1,52 0a26,26 0,1 1,-52 0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M47,40v28l24,-14z" />
+</vector>

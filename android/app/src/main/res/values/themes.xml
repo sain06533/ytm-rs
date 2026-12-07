@@ -1,0 +1,8 @@
+<resources>
+    <!-- The window background shows briefly before Compose draws; keep it dark to avoid a flash. -->
+    <style name="Theme.Ytm" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ytm_window</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
