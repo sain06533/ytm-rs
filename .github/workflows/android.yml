@@ -52,6 +52,10 @@ jobs:
             echo "YTM_KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
           fi
 
+      # Files unzipped on Windows or uploaded in the browser lose their executable flag.
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
       - name: Build APK
         run: ./gradlew --no-daemon assembleRelease
 
