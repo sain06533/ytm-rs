@@ -612,12 +612,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setDownloadFolder(uri: Uri) {
+    fun chooseDownloadFolder(uri: Uri) {
         settings.downloadTree = uri.toString()
         downloadFolder = folderLabel(uri.toString())
     }
 
-    fun setPerListFolders(on: Boolean) {
+    fun updatePerListFolders(on: Boolean) {
         settings.perListFolders = on
         perListFolders = on
     }

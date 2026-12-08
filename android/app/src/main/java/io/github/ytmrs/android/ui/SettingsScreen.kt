@@ -47,7 +47,7 @@ fun SettingsScreen(vm: AppViewModel) {
             } catch (e: SecurityException) {
                 // The folder can still be used for this session.
             }
-            vm.setDownloadFolder(uri)
+            vm.chooseDownloadFolder(uri)
         }
     }
 
@@ -99,7 +99,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = vm.perListFolders, onCheckedChange = { vm.setPerListFolders(it) })
+            Switch(checked = vm.perListFolders, onCheckedChange = { vm.updatePerListFolders(it) })
         }
         Spacer(Modifier.height(8.dp))
         Text(
