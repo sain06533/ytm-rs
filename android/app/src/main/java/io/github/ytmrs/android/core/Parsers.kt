@@ -39,7 +39,9 @@ object Parsers {
     private fun target(nav: JSONObject?): Target? {
         if (nav == null) return null
         val videoId = nav.str("watchEndpoint", "videoId")
-        val browseId = nav.str("browseEndpoint", "browseId")
+        val rawBrowse = nav.str("browseEndpoint", "browseId")
+        // Library artists come as "MPLAUC…"; the artist page wants the plain channel id.
+        val browseId = rawBrowse?.removePrefix("MPLA")
         val playlistId = nav.str("watchPlaylistEndpoint", "playlistId") ?: nav.str("watchEndpoint", "playlistId")
         val type = nav.str("browseEndpoint", "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType")
         // Podcasts are left out, as in the desktop app's default.
@@ -47,7 +49,8 @@ object Parsers {
         if (browseId != null && browseId.startsWith("MPSP")) return null
         val kind = when {
             videoId != null -> CardKind.SONG
-            type == PAGE_ARTIST || type == PAGE_CHANNEL || (browseId != null && browseId.startsWith("UC")) -> CardKind.ARTIST
+            type == PAGE_ARTIST || type == PAGE_CHANNEL || type == "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" ||
+                (browseId != null && browseId.startsWith("UC")) -> CardKind.ARTIST
             type == PAGE_ALBUM || (browseId != null && browseId.startsWith("MPRE")) -> CardKind.ALBUM
             browseId != null || playlistId != null -> CardKind.PLAYLIST
             else -> return null
@@ -287,7 +290,14 @@ object Parsers {
         }
         val token = shelfToken(shelf) ?: itemToken(items)
         val description = textOf(h.obj("description", "musicDescriptionShelfRenderer", "description"))
-        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token)
+        val playlistId = if (isAlbum) {
+            v.str("microformat", "microformatDataRenderer", "urlCanonical")?.substringAfter("list=", "")?.substringBefore("&")
+                ?.ifEmpty { null }
+                ?: h.objs("buttons").firstNotNullOfOrNull {
+                    it.str("musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "playlistId")
+                }
+        } else id.removePrefix("VL")
+        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token, playlistId)
     }
 
     /** Rows and next token of a playlist continuation. */
@@ -350,4 +360,53 @@ object Parsers {
         val token = panel.str("continuations", 0, "nextRadioContinuationData", "continuation")
         return Pair(tracks, token)
     }
+
+    // ------------------------------------------------------------------- library
+
+    private fun gridItems(items: List<JSONObject>): List<Card> =
+        items.mapNotNull { it.obj("musicTwoRowItemRenderer")?.let { r -> twoRow(r) as? Card } }
+
+    /** Cards of a signed-in library grid (saved playlists / albums), first page. */
+    fun gridCards(sections: List<JSONObject>): List<Card> =
+        sections.flatMap { gridItems(it.objs("gridRenderer", "items")) }
+
+    fun gridNext(sections: List<JSONObject>): String? = sections.firstNotNullOfOrNull {
+        val grid = it.obj("gridRenderer")
+        shelfToken(grid) ?: itemToken(grid.objs("items"))
+    }
+
+    /** A library grid's continuation page: cards and the next token. */
+    fun gridContinuation(v: JSONObject): Pair<List<Card>, String?> {
+        val appended = v.objs("onResponseReceivedActions", 0, "appendContinuationItemsAction", "continuationItems")
+        if (appended.isNotEmpty()) return Pair(gridItems(appended), itemToken(appended))
+        val grid = v.obj("continuationContents", "gridContinuation")
+        val items = grid.objs("items")
+        return Pair(gridItems(items), shelfToken(grid) ?: itemToken(items))
+    }
+
+    /** The first `musicShelfRenderer` of a signed-in browse page, as song rows. */
+    fun libraryShelfRows(v: JSONObject): Pair<List<JSONObject>, String?> {
+        val sections = v.objs("contents", "singleColumnBrowseResultsRenderer", "tabs", 0, "tabRenderer",
+            "content", "sectionListRenderer", "contents")
+        for (s in sections) {
+            val shelf = s.obj("musicShelfRenderer") ?: s.obj("musicPlaylistShelfRenderer") ?: continue
+            val items = shelf.objs("contents")
+            return Pair(items, shelfToken(shelf) ?: itemToken(items))
+        }
+        return Pair(emptyList(), null)
+    }
+
+    fun libraryTracks(v: JSONObject): Pair<List<Track>, String?> {
+        val (rows, token) = libraryShelfRows(v)
+        return Pair(rows.mapNotNull { it.obj("musicResponsiveListItemRenderer")?.let { r -> trackRow(r) } }, token)
+    }
+
+    fun libraryArtistCards(v: JSONObject): Pair<List<Card>, String?> {
+        val (rows, token) = libraryShelfRows(v)
+        return Pair(rows.mapNotNull { it.obj("musicResponsiveListItemRenderer")?.let { r -> rowCard(r) } }, token)
+    }
+
+    /** True when a signed-in answer says the session is gone. */
+    fun loggedOut(v: JSONObject): Boolean =
+        v.obj("responseContext", "mainAppWebResponseContext")?.optBoolean("loggedOut", false) == true
 }

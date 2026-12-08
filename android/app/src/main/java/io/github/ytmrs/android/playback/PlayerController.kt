@@ -172,6 +172,28 @@ class PlayerController(context: Context) {
         withController { c -> c.addMediaItems(tracks.map { it.toMediaItem() }) }
     }
 
+    /** Puts [track] right after the one playing (or starts it when nothing is). */
+    fun playNext(track: Track) = withController { c ->
+        if (c.mediaItemCount == 0) {
+            c.setMediaItem(track.toMediaItem())
+            c.prepare()
+            c.play()
+        } else {
+            c.addMediaItem(c.currentMediaItemIndex + 1, track.toMediaItem())
+        }
+    }
+
+    /** Adds [track] to the end of the queue (or starts it when nothing is playing). */
+    fun enqueue(track: Track) = withController { c ->
+        if (c.mediaItemCount == 0) {
+            c.setMediaItem(track.toMediaItem())
+            c.prepare()
+            c.play()
+        } else {
+            c.addMediaItem(track.toMediaItem())
+        }
+    }
+
     fun togglePlay() = withController { c -> if (c.isPlaying) c.pause() else c.play() }
 
     fun next() = withController { c -> c.seekToNextMediaItem() }

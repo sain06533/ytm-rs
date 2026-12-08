@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.ytmrs.android.AppViewModel
+import io.github.ytmrs.android.Page
 import io.github.ytmrs.android.R
 import io.github.ytmrs.android.Screen
 import io.github.ytmrs.android.Tab
@@ -38,10 +39,11 @@ fun App(vm: AppViewModel) {
     var showNow by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val top = vm.stack.lastOrNull()
+    val page = vm.page
 
-    // Later handlers win: the player first, then the About page, then pushed pages.
+    // Later handlers win: the player first, then full-screen pages, then pushed pages.
     BackHandler(enabled = vm.stack.isNotEmpty()) { vm.pop() }
-    BackHandler(enabled = vm.showAbout) { vm.showAbout = false }
+    BackHandler(enabled = page != null) { vm.page = null }
     BackHandler(enabled = showNow) { showNow = false }
 
     LaunchedEffect(vm.notice) {
@@ -52,13 +54,18 @@ fun App(vm: AppViewModel) {
     }
 
     val title = when {
-        vm.showAbout -> "About"
+        page == Page.ABOUT -> "About"
+        page == Page.SETTINGS -> "Settings"
+        page == Page.DOWNLOADS -> "Downloads"
+        page == Page.IMPORT -> "Import a playlist"
+        page == Page.LOGIN -> "Sign in"
         top is Screen.CollectionScreen -> top.title
         top is Screen.ArtistScreen -> top.title
         vm.tab == Tab.HOME -> "Home"
-        else -> "Search"
+        vm.tab == Tab.SEARCH -> "Search"
+        else -> "Library"
     }
-    val canGoBack = vm.showAbout || top != null
+    val canGoBack = page != null || top != null
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -67,14 +74,14 @@ fun App(vm: AppViewModel) {
                     title = { Text(title) },
                     navigationIcon = {
                         if (canGoBack) {
-                            IconButton(onClick = { if (vm.showAbout) vm.showAbout = false else vm.pop() }) {
+                            IconButton(onClick = { if (page != null) vm.page = null else vm.pop() }) {
                                 Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
                             }
                         }
                     },
                     actions = {
-                        IconButton(onClick = { vm.showAbout = true }) {
-                            Icon(painterResource(R.drawable.ic_info), contentDescription = "About and credits")
+                        IconButton(onClick = { vm.page = Page.SETTINGS }) {
+                            Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
                         }
                     },
                 )
@@ -84,18 +91,25 @@ fun App(vm: AppViewModel) {
                     if (player.mediaId != null) {
                         MiniPlayer(player, onOpen = { showNow = true }, onToggle = { vm.player.togglePlay() })
                     }
+                    val onTabs = page == null && top == null
                     NavigationBar {
                         NavigationBarItem(
-                            selected = vm.tab == Tab.HOME && top == null && !vm.showAbout,
+                            selected = vm.tab == Tab.HOME && onTabs,
                             onClick = { vm.selectTab(Tab.HOME) },
                             icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = null) },
                             label = { Text("Home") },
                         )
                         NavigationBarItem(
-                            selected = vm.tab == Tab.SEARCH && top == null && !vm.showAbout,
+                            selected = vm.tab == Tab.SEARCH && onTabs,
                             onClick = { vm.selectTab(Tab.SEARCH) },
                             icon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
                             label = { Text("Search") },
+                        )
+                        NavigationBarItem(
+                            selected = vm.tab == Tab.LIBRARY && onTabs,
+                            onClick = { vm.selectTab(Tab.LIBRARY) },
+                            icon = { Icon(painterResource(R.drawable.ic_library), contentDescription = null) },
+                            label = { Text("Library") },
                         )
                     }
                 }
@@ -104,11 +118,17 @@ fun App(vm: AppViewModel) {
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when {
-                    vm.showAbout -> AboutScreen()
+                    page == Page.ABOUT -> AboutScreen()
+                    page == Page.SETTINGS -> SettingsScreen(vm)
+                    page == Page.DOWNLOADS -> DownloadsScreen(vm, player.mediaId)
+                    page == Page.IMPORT -> ImportScreen(vm)
+                    page == Page.LOGIN ->
+                        if (vm.signInBusy) LoadingBox() else LoginScreen(onCookies = { vm.onSignInCookies(it) })
                     top is Screen.CollectionScreen -> CollectionScreen(vm, top, player.mediaId)
                     top is Screen.ArtistScreen -> ArtistScreen(vm, top, player.mediaId)
                     vm.tab == Tab.HOME -> HomeScreen(vm, player.mediaId)
-                    else -> SearchScreen(vm, player.mediaId)
+                    vm.tab == Tab.SEARCH -> SearchScreen(vm, player.mediaId)
+                    else -> LibraryScreen(vm, player.mediaId)
                 }
             }
         }
@@ -120,5 +140,8 @@ fun App(vm: AppViewModel) {
         ) {
             NowPlayingScreen(vm, player, onClose = { showNow = false })
         }
+
+        // Asked to add songs to a playlist from anywhere in the app.
+        vm.playlistPicker?.let { AddToPlaylistDialog(vm, it) }
     }
 }

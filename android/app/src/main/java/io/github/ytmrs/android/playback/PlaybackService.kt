@@ -9,6 +9,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -17,6 +18,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import io.github.ytmrs.android.YtmApplication
 import io.github.ytmrs.android.core.StreamResolver
+import io.github.ytmrs.android.downloads.DownloadManager
 import java.io.IOException
 
 /**
@@ -39,7 +41,9 @@ class PlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
-        val dataSource = ResolvingDataSource.Factory(http, YtmUriResolver(streams))
+        // DefaultDataSource also reads content:// files, which is what downloaded songs are.
+        val upstream = DefaultDataSource.Factory(this, http)
+        val dataSource = ResolvingDataSource.Factory(upstream, YtmUriResolver(streams, container.downloads))
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSource))
@@ -128,7 +132,10 @@ class PlaybackService : MediaSessionService() {
 }
 
 /** Swaps `ytm://audio/<id>` (and `ytmhls://…`) for the real stream URL, when the player opens it. */
-private class YtmUriResolver(private val streams: StreamResolver) : ResolvingDataSource.Resolver {
+private class YtmUriResolver(
+    private val streams: StreamResolver,
+    private val downloads: DownloadManager,
+) : ResolvingDataSource.Resolver {
     override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
         val uri = dataSpec.uri
         val mode = when (uri.scheme) {
@@ -137,6 +144,10 @@ private class YtmUriResolver(private val streams: StreamResolver) : ResolvingDat
             else -> return dataSpec
         }
         val id = uri.lastPathSegment ?: throw IOException("Bad song address: $uri")
+        // A song that was downloaded plays from its file: no network, no expiring URLs.
+        if (mode == StreamResolver.Mode.PROGRESSIVE) {
+            downloads.localUri(id)?.let { return dataSpec.withUri(it) }
+        }
         val resolved = try {
             streams.resolve(id, mode)
         } catch (e: IOException) {

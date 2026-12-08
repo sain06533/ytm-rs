@@ -42,6 +42,8 @@ data class CollectionPage(
     val description: String?,
     val tracks: List<Track>,
     val continuation: String?,
+    /** The id to save it to the library with (an album's `OLAK5uy_…`, a playlist's `PL…`). */
+    val playlistId: String? = null,
 )
 
 data class ArtistPage(

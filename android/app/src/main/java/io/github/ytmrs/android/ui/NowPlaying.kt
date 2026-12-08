@@ -54,6 +54,7 @@ import io.github.ytmrs.android.R
 import io.github.ytmrs.android.UiState
 import io.github.ytmrs.android.core.Lrc
 import io.github.ytmrs.android.core.Lyrics
+import io.github.ytmrs.android.core.Track
 import io.github.ytmrs.android.playback.PlayerState
 
 /** The small bar above the navigation: tap to open the player. */
@@ -137,20 +138,38 @@ fun NowPlayingScreen(vm: AppViewModel, state: PlayerState, onClose: () -> Unit) 
             }
 
             Spacer(Modifier.height(12.dp))
-            Text(
-                state.title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                state.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        state.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        state.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (mediaId != null) {
+                    val liked = mediaId in vm.likedIds
+                    IconButton(onClick = { vm.toggleLike(mediaId) }) {
+                        Icon(
+                            painterResource(if (liked) R.drawable.ic_heart else R.drawable.ic_heart_outline),
+                            contentDescription = if (liked) "Remove like" else "Like",
+                            tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    TrackMenu(
+                        vm,
+                        Track(mediaId, state.title, state.artist.split(", ").filter { it.isNotEmpty() }, null, null, state.artwork),
+                    )
+                }
+            }
             state.error?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }

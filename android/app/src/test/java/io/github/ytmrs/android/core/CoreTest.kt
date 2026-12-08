@@ -172,12 +172,15 @@ class ParsersTest {
             .put("secondaryContents", JSONObject().put("sectionListRenderer",
                 JSONObject().put("contents", JSONArray().put(shelf))))
         val v = JSONObject().put("contents", JSONObject().put("twoColumnBrowseResultsRenderer", two))
+            .put("microformat", JSONObject().put("microformatDataRenderer",
+                JSONObject().put("urlCanonical", "https://music.youtube.com/playlist?list=OLAK5uy_abc")))
         val page = Parsers.collection(v, "MPREb_x")!!
         assertTrue(page.isAlbum)
         assertEquals("Album • Billie Eilish • 2024", page.subtitle)
         val t = page.tracks.single()
         assertEquals(listOf("Billie Eilish"), t.artists)
         assertEquals("Hit Me Hard and Soft", t.album)
+        assertEquals("OLAK5uy_abc", page.playlistId)
     }
 
     @Test fun radioPanel() {

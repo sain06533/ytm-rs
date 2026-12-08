@@ -1,30 +1,57 @@
 package io.github.ytmrs.android
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.setValue
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.ytmrs.android.core.ApiException
 import io.github.ytmrs.android.core.ArtistPage
 import io.github.ytmrs.android.core.Card
 import io.github.ytmrs.android.core.CardKind
 import io.github.ytmrs.android.core.CollectionPage
 import io.github.ytmrs.android.core.Entry
+import io.github.ytmrs.android.core.ImportedList
+import io.github.ytmrs.android.core.Importer
 import io.github.ytmrs.android.core.Lyrics
+import io.github.ytmrs.android.core.Match
+import io.github.ytmrs.android.core.Matcher
+import io.github.ytmrs.android.core.Parsers
 import io.github.ytmrs.android.core.PlaybackRefused
 import io.github.ytmrs.android.core.SearchFilter
 import io.github.ytmrs.android.core.Shelf
+import io.github.ytmrs.android.core.SourceTrack
 import io.github.ytmrs.android.core.Track
+import io.github.ytmrs.android.downloads.DownloadManager
+import io.github.ytmrs.android.downloads.DownloadedTrack
 import io.github.ytmrs.android.playback.PlayerController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicInteger
 
-enum class Tab { HOME, SEARCH }
+enum class Tab { HOME, SEARCH, LIBRARY }
+
+/** Full-screen pages that sit above the tabs. */
+enum class Page { ABOUT, SETTINGS, DOWNLOADS, IMPORT, LOGIN }
+
+enum class LibrarySection(val label: String) {
+    PLAYLISTS("Playlists"), ALBUMS("Albums"), ARTISTS("Artists"), SONGS("Liked songs")
+}
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -43,21 +70,44 @@ sealed class Screen {
     }
 }
 
+enum class ImportPhase { INPUT, READING, MATCHING, REVIEW, SAVING, DONE }
+
+class ImportRow(val source: SourceTrack, val match: Match?, include: Boolean) {
+    var include by mutableStateOf(include)
+}
+
+/** The playlist import in progress. */
+class ImportModel {
+    var phase by mutableStateOf(ImportPhase.INPUT)
+    var name by mutableStateOf("")
+    var rows by mutableStateOf<List<ImportRow>>(emptyList())
+    var done by mutableStateOf(0)
+    var total by mutableStateOf(0)
+    var note by mutableStateOf<String?>(null)
+    var error by mutableStateOf<String?>(null)
+    var createdId by mutableStateOf<String?>(null)
+}
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as YtmApplication).container
     private val api = container.api
+    private val downloads = container.downloads
+    private val settings = container.settings
     val player = PlayerController(app)
+    val signedIn = container.signedIn
 
     // ---------------------------------------------------------------- navigation
 
     var tab by mutableStateOf(Tab.HOME)
     val stack = mutableStateListOf<Screen>()
-    var showAbout by mutableStateOf(false)
+    var page by mutableStateOf<Page?>(null)
+    var notice by mutableStateOf<String?>(null)
 
     fun selectTab(t: Tab) {
         tab = t
         stack.clear()
-        showAbout = false
+        page = null
+        if (t == Tab.LIBRARY && signedIn.value) loadLibrary(librarySection, force = false)
     }
 
     fun pop() {
@@ -71,19 +121,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val id = card.browseId ?: card.playlistId
                 if (id != null) openCollection(id, card.title)
             }
-            CardKind.SONG -> io.github.ytmrs.android.core.Parsers.cardToTrack(card)?.let { playSong(it) }
+            CardKind.SONG -> Parsers.cardToTrack(card)?.let { playSong(it) }
         }
     }
 
     fun openCollection(id: String, title: String) {
-        showAbout = false
+        page = null
         val screen = Screen.CollectionScreen(id, title)
         stack.add(screen)
         load(screen)
     }
 
     fun openArtist(id: String, title: String) {
-        showAbout = false
+        page = null
         val screen = Screen.ArtistScreen(id, title)
         stack.add(screen)
         load(screen)
@@ -107,6 +157,69 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------- account
+
+    var signInBusy by mutableStateOf(false)
+    private var rotateJob: Job? = null
+
+    /** Called by the sign-in page once Google's cookies are in: checks them and keeps the session. */
+    fun onSignInCookies(cookie: String) {
+        if (signInBusy) return
+        signInBusy = true
+        viewModelScope.launch {
+            io { api.verifySession(cookie) }
+                .onSuccess {
+                    container.signIn(it)
+                    page = null
+                    notice = "Signed in"
+                    afterSignIn()
+                }
+                .onFailure {
+                    page = null
+                    notice = "Couldn't sign in: ${describe(it)}"
+                }
+            signInBusy = false
+        }
+    }
+
+    fun signOut() {
+        container.signOut()
+        notice = "Signed out"
+        loadHome()
+    }
+
+    private fun afterSignIn() {
+        loadHome()
+        clearAccountState()
+        startRotation()
+        viewModelScope.launch {
+            io { api.likedSongs() }.onSuccess { songs ->
+                likedIds.clear()
+                likedIds.addAll(songs.map { it.videoId })
+                libSongs = UiState.Ready(songs)
+            }
+        }
+    }
+
+    private fun clearAccountState() {
+        libPlaylists = null
+        libAlbums = null
+        libArtists = null
+        libSongs = null
+        likedIds.clear()
+    }
+
+    /** Google expects a signed-in tab to refresh its short-lived cookies now and then. */
+    private fun startRotation() {
+        rotateJob?.cancel()
+        rotateJob = viewModelScope.launch {
+            while (isActive) {
+                io { api.rotateCookies() }
+                delay(15 * 60 * 1000L)
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------- home
 
     var home by mutableStateOf<UiState<List<Shelf>>>(UiState.Loading)
@@ -115,10 +228,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var homeToken: String? = null
     private var homeBusy = false
-
-    init {
-        loadHome()
-    }
 
     fun loadHome() {
         home = UiState.Loading
@@ -141,11 +250,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeBusy = true
         viewModelScope.launch {
             io { api.home(token) }
-                .onSuccess { page ->
+                .onSuccess { result ->
                     val current = (home as? UiState.Ready)?.data.orEmpty()
-                    home = UiState.Ready(current + page.shelves)
-                    homeToken = page.continuation
-                    homeHasMore = page.continuation != null
+                    home = UiState.Ready(current + result.shelves)
+                    homeToken = result.continuation
+                    homeHasMore = result.continuation != null
                 }
                 .onFailure { homeHasMore = false }
             homeBusy = false
@@ -194,14 +303,351 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         searchToken = null
         viewModelScope.launch {
             io { api.searchMore(token, f) }
-                .onSuccess { page ->
+                .onSuccess { result ->
                     val current = (search as? UiState.Ready)?.data.orEmpty()
-                    search = UiState.Ready(current + page.entries)
-                    searchToken = page.continuation
-                    searchHasMore = page.continuation != null
+                    search = UiState.Ready(current + result.entries)
+                    searchToken = result.continuation
+                    searchHasMore = result.continuation != null
                 }
                 .onFailure { searchHasMore = false }
         }
+    }
+
+    // ------------------------------------------------------------------- library
+
+    var librarySection by mutableStateOf(LibrarySection.PLAYLISTS)
+        private set
+    var libPlaylists by mutableStateOf<UiState<List<Card>>?>(null)
+        private set
+    var libAlbums by mutableStateOf<UiState<List<Card>>?>(null)
+        private set
+    var libArtists by mutableStateOf<UiState<List<Card>>?>(null)
+        private set
+    var libSongs by mutableStateOf<UiState<List<Track>>?>(null)
+        private set
+
+    /** The ids of songs the account has liked, so hearts can be filled in. */
+    val likedIds = mutableStateSetOf<String>()
+
+    fun selectLibrarySection(s: LibrarySection) {
+        librarySection = s
+        loadLibrary(s, force = false)
+    }
+
+    fun loadLibrary(section: LibrarySection, force: Boolean) {
+        if (!signedIn.value) return
+        when (section) {
+            LibrarySection.PLAYLISTS -> {
+                if (!force && libPlaylists != null && libPlaylists !is UiState.Error) return
+                libPlaylists = UiState.Loading
+                viewModelScope.launch {
+                    io { api.libraryPlaylists() }
+                        .onSuccess { libPlaylists = UiState.Ready(it) }
+                        .onFailure { libPlaylists = UiState.Error(describe(it)) }
+                }
+            }
+            LibrarySection.ALBUMS -> {
+                if (!force && libAlbums != null && libAlbums !is UiState.Error) return
+                libAlbums = UiState.Loading
+                viewModelScope.launch {
+                    io { api.libraryAlbums() }
+                        .onSuccess { libAlbums = UiState.Ready(it) }
+                        .onFailure { libAlbums = UiState.Error(describe(it)) }
+                }
+            }
+            LibrarySection.ARTISTS -> {
+                if (!force && libArtists != null && libArtists !is UiState.Error) return
+                libArtists = UiState.Loading
+                viewModelScope.launch {
+                    io { api.libraryArtists() }
+                        .onSuccess { libArtists = UiState.Ready(it) }
+                        .onFailure { libArtists = UiState.Error(describe(it)) }
+                }
+            }
+            LibrarySection.SONGS -> {
+                if (!force && libSongs != null && libSongs !is UiState.Error) return
+                libSongs = UiState.Loading
+                viewModelScope.launch {
+                    io { api.likedSongs() }
+                        .onSuccess { songs ->
+                            libSongs = UiState.Ready(songs)
+                            likedIds.addAll(songs.map { it.videoId })
+                        }
+                        .onFailure { libSongs = UiState.Error(describe(it)) }
+                }
+            }
+        }
+    }
+
+    fun toggleLike(videoId: String) {
+        if (!signedIn.value) {
+            notice = "Sign in to like songs"
+            return
+        }
+        val like = videoId !in likedIds
+        if (like) likedIds.add(videoId) else likedIds.remove(videoId)
+        libSongs = null
+        viewModelScope.launch {
+            io { api.setLike(videoId, like) }.onFailure {
+                if (like) likedIds.remove(videoId) else likedIds.add(videoId)
+                notice = describe(it)
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------- playlists
+
+    /** Songs waiting for the person to pick a playlist to add them to. */
+    var playlistPicker by mutableStateOf<List<Track>?>(null)
+
+    fun openAddToPlaylist(tracks: List<Track>) {
+        if (!signedIn.value) {
+            notice = "Sign in to use playlists"
+            return
+        }
+        playlistPicker = tracks
+        loadLibrary(LibrarySection.PLAYLISTS, force = false)
+    }
+
+    fun addToPlaylist(card: Card, tracks: List<Track>) {
+        val id = card.browseId ?: card.playlistId ?: return
+        playlistPicker = null
+        viewModelScope.launch {
+            io { api.addToPlaylist(id, tracks.map { it.videoId }) }
+                .onSuccess { notice = "Added ${songs(tracks.size)} to ${card.title}" }
+                .onFailure { notice = describe(it) }
+        }
+    }
+
+    fun createPlaylist(name: String, tracks: List<Track>) {
+        playlistPicker = null
+        viewModelScope.launch {
+            io { api.createPlaylist(name, tracks.map { it.videoId }) }
+                .onSuccess {
+                    notice = "Created \"$name\""
+                    libPlaylists = null
+                    if (tab == Tab.LIBRARY) loadLibrary(LibrarySection.PLAYLISTS, force = true)
+                }
+                .onFailure { notice = describe(it) }
+        }
+    }
+
+    /** Saves an album or playlist to the library (or removes it). */
+    fun saveToLibrary(page: CollectionPage, save: Boolean) {
+        val id = page.playlistId
+        if (id == null) {
+            notice = "This one can't be saved to the library"
+            return
+        }
+        viewModelScope.launch {
+            io { api.savePlaylist(id, save) }
+                .onSuccess {
+                    notice = if (save) "Saved to your library" else "Removed from your library"
+                    libPlaylists = null
+                    libAlbums = null
+                }
+                .onFailure { notice = describe(it) }
+        }
+    }
+
+    // -------------------------------------------------------------------- import
+
+    val transfer = ImportModel()
+    private var importJob: Job? = null
+
+    fun openImport() {
+        if (transfer.phase == ImportPhase.DONE || transfer.phase == ImportPhase.INPUT) importReset()
+        page = Page.IMPORT
+    }
+
+    fun importReset() {
+        importJob?.cancel()
+        transfer.phase = ImportPhase.INPUT
+        transfer.rows = emptyList()
+        transfer.error = null
+        transfer.note = null
+        transfer.createdId = null
+        transfer.name = ""
+    }
+
+    fun importFromText(text: String, artistFirst: Boolean) {
+        val list = Importer.fromLines(text, artistFirst)
+        if (list.tracks.isEmpty()) {
+            transfer.error = "No songs found in that text."
+            return
+        }
+        beginMatching(list, "Imported playlist")
+    }
+
+    fun importFromFile(uri: Uri, fileName: String?) {
+        transfer.error = null
+        transfer.phase = ImportPhase.READING
+        importJob = viewModelScope.launch {
+            io {
+                val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                    val bytes = it.readBytes()
+                    String(bytes, 0, minOf(bytes.size, 8 * 1024 * 1024), Charsets.UTF_8)
+                } ?: throw ApiException("Couldn't open that file")
+                val name = fileName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                Importer.fromFileText(text, name) ?: throw ApiException("Couldn't find songs in that file. Use a CSV with title and artist columns, or one \"Artist - Title\" per line.")
+            }.onSuccess { beginMatching(it, "Imported playlist") }
+                .onFailure {
+                    transfer.error = describe(it)
+                    transfer.phase = ImportPhase.INPUT
+                }
+        }
+    }
+
+    fun importFromSpotify(link: String) {
+        val id = Importer.spotifyPlaylistId(link)
+        if (id == null) {
+            transfer.error = "That doesn't look like a Spotify playlist link."
+            return
+        }
+        transfer.error = null
+        transfer.phase = ImportPhase.READING
+        importJob = viewModelScope.launch {
+            io {
+                val res = container.http.get(Importer.spotifyEmbedUrl(id), mapOf("User-Agent" to io.github.ytmrs.android.core.YtmApi.SIGNED_UA), 20_000)
+                if (!res.ok) throw ApiException("Spotify answered HTTP ${res.code}. Is the playlist public?")
+                Importer.fromSpotifyEmbed(res.body) ?: throw ApiException("Couldn't read that playlist. It has to be public. You can also import a CSV export.")
+            }.onSuccess { beginMatching(it, "Spotify playlist") }
+                .onFailure {
+                    transfer.error = describe(it)
+                    transfer.phase = ImportPhase.INPUT
+                }
+        }
+    }
+
+    private fun beginMatching(list: ImportedList, fallbackName: String) {
+        transfer.name = list.name ?: fallbackName
+        transfer.note = list.note
+        transfer.error = null
+        transfer.total = list.tracks.size
+        transfer.done = 0
+        transfer.phase = ImportPhase.MATCHING
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            val n = list.tracks.size
+            val matches = arrayOfNulls<Match>(n)
+            val finished = AtomicInteger(0)
+            val failures = AtomicInteger(0)
+            val limit = Semaphore(4)
+            coroutineScope {
+                list.tracks.mapIndexed { i, t ->
+                    async(Dispatchers.IO) {
+                        limit.withPermit {
+                            matches[i] = try {
+                                Matcher.find({ q -> api.search(q, SearchFilter.SONGS).entries.filterIsInstance<Track>() }, t)
+                            } catch (e: Exception) {
+                                failures.incrementAndGet()
+                                null
+                            }
+                            transfer.done = finished.incrementAndGet()
+                        }
+                    }
+                }.awaitAll()
+            }
+            transfer.rows = list.tracks.mapIndexed { i, t -> ImportRow(t, matches[i], matches[i]?.sure == true) }
+            val failed = failures.get()
+            if (failed > 0) {
+                transfer.note = listOfNotNull(
+                    transfer.note,
+                    "$failed searches failed (YouTube may have been busy). Those songs show as not found.",
+                ).joinToString("\n")
+            }
+            transfer.phase = ImportPhase.REVIEW
+        }
+    }
+
+    fun importSetAll(include: Boolean, onlySure: Boolean) {
+        for (r in transfer.rows) {
+            r.include = r.match != null && (include && (!onlySure || r.match.sure))
+        }
+    }
+
+    fun importCreate(name: String) {
+        val tracks = transfer.rows.filter { it.include && it.match != null }.map { it.match!!.track }
+        if (tracks.isEmpty()) return
+        if (!signedIn.value) {
+            notice = "Sign in first to create the playlist"
+            page = Page.LOGIN
+            return
+        }
+        transfer.phase = ImportPhase.SAVING
+        viewModelScope.launch {
+            io { api.createPlaylist(name, tracks.map { it.videoId }) }
+                .onSuccess {
+                    transfer.createdId = it
+                    transfer.phase = ImportPhase.DONE
+                    libPlaylists = null
+                }
+                .onFailure {
+                    transfer.error = describe(it)
+                    transfer.phase = ImportPhase.REVIEW
+                }
+        }
+    }
+
+    // ------------------------------------------------------------------ downloads
+
+    var downloaded by mutableStateOf<List<DownloadedTrack>>(emptyList())
+        private set
+    var downloadedIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var downloadQueue by mutableStateOf<List<DownloadManager.Item>>(emptyList())
+        private set
+
+    var downloadFolder by mutableStateOf(folderLabel(settings.downloadTree))
+        private set
+    var perListFolders by mutableStateOf(settings.perListFolders)
+        private set
+
+    private fun folderLabel(tree: String?): String? {
+        if (tree == null) return null
+        return try {
+            DocumentFile.fromTreeUri(getApplication(), Uri.parse(tree))?.name ?: "Selected folder"
+        } catch (e: Exception) {
+            "Selected folder"
+        }
+    }
+
+    fun setDownloadFolder(uri: Uri) {
+        settings.downloadTree = uri.toString()
+        downloadFolder = folderLabel(uri.toString())
+    }
+
+    fun setPerListFolders(on: Boolean) {
+        settings.perListFolders = on
+        perListFolders = on
+    }
+
+    /** Downloads [tracks]; [folder] names the album/playlist they belong to (null for a single song). */
+    fun download(tracks: List<Track>, folder: String? = null) {
+        if (tracks.isEmpty()) return
+        if (!downloads.hasFolder()) {
+            notice = "Choose where to save downloads first"
+            page = Page.SETTINGS
+            return
+        }
+        downloads.enqueue(tracks, folder)
+        notice = "Downloading ${songs(tracks.size)}"
+    }
+
+    fun removeDownload(videoId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { downloads.remove(videoId) }
+            notice = "Download removed"
+        }
+    }
+
+    fun cancelDownload(videoId: String) = downloads.cancel(videoId)
+    fun cancelAllDownloads() = downloads.cancelAll()
+    fun retryDownloads() = downloads.retryFailed()
+    fun clearFinishedDownloads() = downloads.clearFinished()
+
+    fun playDownloaded(index: Int) {
+        player.play(downloaded.map { it.toTrack() }, index)
     }
 
     // ------------------------------------------------------------------- playback
@@ -235,8 +681,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    var notice by mutableStateOf<String?>(null)
-
     // -------------------------------------------------------------------- lyrics
 
     var lyrics by mutableStateOf<UiState<Lyrics?>>(UiState.Loading)
@@ -258,6 +702,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------- helpers
 
+    private fun songs(n: Int) = if (n == 1) "1 song" else "$n songs"
+
     private suspend fun <T> io(block: () -> T): Result<T> =
         withContext(Dispatchers.IO) { runCatching(block) }
 
@@ -265,6 +711,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         is PlaybackRefused -> t.reason
         is UnknownHostException -> "No internet connection"
         else -> t.message ?: "Something went wrong"
+    }
+
+    // Last in the class: the collectors below touch state declared above, and members
+    // are initialised in order.
+    init {
+        loadHome()
+        if (signedIn.value) {
+            startRotation()
+            viewModelScope.launch {
+                io { api.likedSongs() }.onSuccess { songs -> likedIds.addAll(songs.map { it.videoId }) }
+            }
+        }
+        viewModelScope.launch {
+            signedIn.collect { if (!it) clearAccountState() }
+        }
+        viewModelScope.launch {
+            downloads.store.items.collect { list ->
+                downloaded = list
+                downloadedIds = list.map { it.videoId }.toSet()
+            }
+        }
+        viewModelScope.launch {
+            downloads.queue.collect { downloadQueue = it }
+        }
     }
 
     override fun onCleared() {

@@ -1,6 +1,7 @@
 package io.github.ytmrs.android
 
 import io.github.ytmrs.android.core.Http
+import io.github.ytmrs.android.core.HttpBytes
 import io.github.ytmrs.android.core.HttpResult
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,6 +24,14 @@ class OkHttpAdapter(private val client: OkHttpClient) : Http {
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         return execute(req, timeoutMs)
+    }
+
+    override fun getBytes(url: String, headers: Map<String, String>, timeoutMs: Long): HttpBytes {
+        val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        val c = client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        c.newCall(req).execute().use { r ->
+            return HttpBytes(r.code, r.body?.bytes() ?: ByteArray(0), r.headers.toMultimap())
+        }
     }
 
     private fun execute(req: Request, timeoutMs: Long): HttpResult {

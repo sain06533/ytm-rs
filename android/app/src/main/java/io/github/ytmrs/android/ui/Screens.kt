@@ -31,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -122,7 +124,7 @@ fun SearchScreen(vm: AppViewModel, currentId: String?) {
                     LazyColumn(Modifier.fillMaxSize()) {
                         items(s.data) { entry ->
                             when (entry) {
-                                is Track -> TrackRow(entry, entry.videoId == currentId) { vm.playSong(entry) }
+                                is Track -> TrackRow(entry, entry.videoId == currentId, vm) { vm.playSong(entry) }
                                 is Card -> CardRow(entry) { vm.openCard(entry) }
                             }
                         }
@@ -183,6 +185,23 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
                                 Text("Shuffle")
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        val signedIn by vm.signedIn.collectAsStateWithLifecycle()
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { vm.download(page.tracks, page.title) }, enabled = page.tracks.isNotEmpty()) {
+                                Icon(painterResource(R.drawable.ic_download), contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Download")
+                            }
+                            if (signedIn) {
+                                TextButton(onClick = { vm.openAddToPlaylist(page.tracks) }, enabled = page.tracks.isNotEmpty()) {
+                                    Text("Add to playlist")
+                                }
+                                if (page.playlistId != null && page.playlistId != "LM") {
+                                    TextButton(onClick = { vm.saveToLibrary(page, true) }) { Text("Save") }
+                                }
+                            }
+                        }
                         page.description?.let {
                             Spacer(Modifier.height(12.dp))
                             Text(
@@ -196,7 +215,7 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
                     }
                 }
                 itemsIndexed(page.tracks) { index, track ->
-                    TrackRow(track, track.videoId == currentId) { vm.playCollection(page.tracks, index) }
+                    TrackRow(track, track.videoId == currentId, vm) { vm.playCollection(page.tracks, index) }
                 }
             }
         }
@@ -240,7 +259,7 @@ fun ArtistScreen(vm: AppViewModel, screen: Screen.ArtistScreen, currentId: Strin
                 if (page.top.isNotEmpty()) {
                     item { SectionTitle("Top songs") }
                     itemsIndexed(page.top) { index, track ->
-                        TrackRow(track, track.videoId == currentId) { vm.playCollection(page.top, index) }
+                        TrackRow(track, track.videoId == currentId, vm) { vm.playCollection(page.top, index) }
                     }
                 }
                 items(page.shelves) { shelf ->

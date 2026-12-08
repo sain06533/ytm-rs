@@ -14,6 +14,10 @@ copy of its Rust code or its desktop UI. What it takes from ytm-rs, file by file
 | `Parsers.kt`: how song rows, tiles, shelves, albums, playlists, artists and radio panels are read | `src/ytm.rs` |
 | `Streams.kt`: the visionOS and iOS Producer player clients, itag choice (Opus, then AAC), "original audio track" detection for dubbed videos, the HLS fallback | `src/innertube.rs` |
 | `Lyrics.kt`: LRCLib lookup, same-song-within-3-seconds rule, synced over plain | `src/lyrics.rs` |
+| `Session.kt`, signed-in part of `YtmApi.kt`: SAPISIDHASH request signing, cookie-jar rotation rules (which `Set-Cookie`s count), reading the session from the youtube.com page, cookie rotation, library endpoints and playlist edits | `src/webmusic.rs`, `src/ytmapi.rs`, `src/ytm.rs` |
+| `Matcher.kt`: the whole song-matching method (queries, title/artist/length scoring, "sure" vs "to check") and its test cases | `src/transfer/mod.rs` |
+| `Importer.kt`: the idea of reading another service's playlist and matching it song by song | `src/transfer/` |
+| `Downloads.kt`, `Streams.kt` (`resolveDownload`): ranged downloads of a stream, preferring AAC | `src/downloads.rs`, `src/innertube.rs` |
 
 The unit tests reuse ytm-rs's own test vectors for HLS playlists and dubbed audio.
 

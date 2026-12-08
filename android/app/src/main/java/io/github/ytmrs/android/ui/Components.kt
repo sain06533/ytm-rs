@@ -19,10 +19,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.ytmrs.android.AppViewModel
+import io.github.ytmrs.android.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +113,7 @@ fun ShelfRow(shelf: Shelf, onTrack: (Track) -> Unit, onCard: (Card) -> Unit) {
 }
 
 @Composable
-fun TrackRow(track: Track, current: Boolean, onClick: () -> Unit) {
+fun TrackRow(track: Track, current: Boolean, vm: AppViewModel?, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -130,6 +142,36 @@ fun TrackRow(track: Track, current: Boolean, onClick: () -> Unit) {
         track.durationSec?.let {
             Spacer(Modifier.width(8.dp))
             Text(formatTime(it * 1000L), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (vm != null) TrackMenu(vm, track)
+    }
+}
+
+/** The "more" button of a song: queue, like, playlists, download. */
+@Composable
+fun TrackMenu(vm: AppViewModel, track: Track) {
+    var open by remember { mutableStateOf(false) }
+    val signedIn by vm.signedIn.collectAsStateWithLifecycle()
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; vm.player.playNext(track) })
+            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; vm.player.enqueue(track) })
+            if (signedIn) {
+                val liked = track.videoId in vm.likedIds
+                DropdownMenuItem(
+                    text = { Text(if (liked) "Remove like" else "Like") },
+                    onClick = { open = false; vm.toggleLike(track.videoId) },
+                )
+                DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { open = false; vm.openAddToPlaylist(listOf(track)) })
+            }
+            if (track.videoId in vm.downloadedIds) {
+                DropdownMenuItem(text = { Text("Remove download") }, onClick = { open = false; vm.removeDownload(track.videoId) })
+            } else {
+                DropdownMenuItem(text = { Text("Download") }, onClick = { open = false; vm.download(listOf(track)) })
+            }
         }
     }
 }

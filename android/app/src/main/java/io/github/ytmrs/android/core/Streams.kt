@@ -63,6 +63,36 @@ class StreamResolver(
         throw last ?: IOException("no stream")
     }
 
+    /** A stream to save as a file: AAC in an .m4a (plays everywhere), or Opus in .webm. */
+    class DownloadStream(val url: String, val userAgent: String, val ext: String, val mime: String)
+
+    fun resolveDownload(videoId: String, preferOpus: Boolean = false): DownloadStream {
+        val visitor = api.visitorData()
+        var last: Exception? = null
+        for (client in listOf(VISIONOS, IOS_PRODUCER)) {
+            try {
+                val resp = player(videoId, visitor, client)
+                val formats = resp.objs("streamingData", "adaptiveFormats")
+                val order = when {
+                    client === IOS_PRODUCER -> listOf(140, 139)
+                    preferOpus -> listOf(251, 140, 139)
+                    else -> listOf(140, 139, 251)
+                }
+                for (itag in order) {
+                    val url = audioFormat(formats, itag)?.optString("url", "")
+                    if (!url.isNullOrEmpty()) {
+                        return if (itag == 251) DownloadStream(url, client.ua, "webm", "audio/webm")
+                        else DownloadStream(url, client.ua, "m4a", "audio/mp4")
+                    }
+                }
+                throw IOException("no audio stream in the ${client.name} player response")
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: IOException("no stream")
+    }
+
     private fun hls(videoId: String): Resolved {
         val resp = player(videoId, api.visitorData(), VISIONOS)
         val master = resp.str("streamingData", "hlsManifestUrl") ?: throw IOException("no HLS manifest")
