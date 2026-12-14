@@ -25,11 +25,14 @@ pub(super) struct State {
     /// `None` until started, and where shortcuts can't work.
     active: Option<GlobalHotkeys>,
     capture: Option<Capture>,
+    /// Another app is in front with "Only while this window is in front" on: the keys are
+    /// let go, apart from Show or hide the window.
+    away: bool,
 }
 
 impl State {
     pub(super) fn new(data_dir: &Path) -> Self {
-        Self { bindings: Bindings::load(data_dir), started: false, wayland: false, active: None, capture: None }
+        Self { bindings: Bindings::load(data_dir), started: false, wayland: false, active: None, capture: None, away: false }
     }
 
     /// Picking a combination: the player's own keys leave it alone.
@@ -50,7 +53,7 @@ fn take_shortcut(input: &mut egui::InputState, combo: &str) -> bool {
     let mut pressed = false;
     input.events.retain(|event| {
         let egui::Event::Key { key, physical_key, modifiers, pressed: true, repeat } = event else { return true };
-        let code = key_code(*key).or_else(|| physical_key.and_then(key_code));
+        let code = press_code(*key, *physical_key);
         let matches = code.is_some_and(|code| hotkey.matches(mods_of(*modifiers), code));
         pressed |= matches && !repeat;
         !matches
@@ -60,6 +63,8 @@ fn take_shortcut(input: &mut egui::InputState, combo: &str) -> bool {
 
 /// Runs every frame, the hidden ones included.
 pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
+    let away = app.hotkeys.bindings.focused_only && ctx.input(|i| i.viewport().focused != Some(true));
+    let moved = std::mem::replace(&mut app.hotkeys.away, away) != away;
     // Waits for the first frame: it takes the window to know if this is Wayland, where
     // the X11 grab would "succeed" and only ever fire over other X11 windows. That goes
     // for an X11 window of ours in a Wayland session too (Close to tray opens one).
@@ -68,9 +73,9 @@ pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
         if !app.hotkeys.wayland {
             let wake = ctx.clone();
             match GlobalHotkeys::new(move || wake.request_repaint()) {
-                Ok(mut keys) => {
-                    keys.register(&app.hotkeys.bindings);
+                Ok(keys) => {
                     app.hotkeys.active = Some(keys);
+                    register(app);
                 }
                 Err(e) => log::warn!("system-wide shortcuts unavailable: {e}"),
             }
@@ -78,6 +83,10 @@ pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
     }
     // Ctrl + = would zoom instead of being picked. Otherwise, as ever.
     let capturing = app.hotkeys.capturing();
+    // Picking a combination holds them all off; the dialog puts them back.
+    if moved && !capturing {
+        register(app);
+    }
     ctx.options_mut(|o| o.zoom_with_keyboard = !capturing);
     let Some(keys) = &app.hotkeys.active else { return };
     for cmd in keys.pressed() {
@@ -89,6 +98,7 @@ pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
             Cmd::VolumeUp => app.nudge_volume(true),
             Cmd::VolumeDown => app.nudge_volume(false),
             Cmd::Recognize => super::recognize::toggle(app),
+            Cmd::ToggleWindow => app.toggle_window(ctx),
             Cmd::OpenSettings => {}
         }
     }
@@ -97,7 +107,7 @@ pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
 fn register(app: &mut App) {
     let App { hotkeys, .. } = app;
     if let Some(keys) = &mut hotkeys.active {
-        keys.register(&hotkeys.bindings);
+        keys.register(&hotkeys.bindings, hotkeys.away);
     }
 }
 
@@ -153,8 +163,7 @@ pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
         if key == egui::Key::Backspace && modifiers.is_none() {
             return set(app, cmd, String::new());
         }
-        // With Shift, the key can read as what it types there (`!`, not 1).
-        let Some(code) = key_code(key).or(physical_key.and_then(key_code)) else { continue };
+        let Some(code) = press_code(key, physical_key) else { continue };
         let mods = mods_of(modifiers);
         let hotkey = HotKey::new(Some(mods), code);
         let error = if !safe_to_grab(mods) && !safe_alone(code) {
@@ -227,6 +236,14 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
         if !all_on {
             ui.disable();
         }
+        let mut focused_only = app.hotkeys.bindings.focused_only;
+        pages::setting_row(ui, crate::tr!("extra-shortcuts-focused"), Some(crate::tr!("extra-shortcuts-focused-desc")), |ui| {
+            if pages::toggle(ui, &mut focused_only, crate::tr!("extra-shortcuts-focused")).changed() {
+                app.hotkeys.bindings.focused_only = focused_only;
+                save(app);
+            }
+        });
+        pages::divider(ui);
         settings_rows(app, ui, &Cmd::GLOBAL);
     });
 }
@@ -314,6 +331,45 @@ fn mods_of(m: egui::Modifiers) -> Modifiers {
 fn held_names(m: egui::Modifiers) -> String {
     let names = [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift"), (m.mac_cmd, "Cmd")];
     names.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect::<Vec<_>>().join(" + ")
+}
+
+/// The code a press is picked and matched as. On Windows a key of the typing block goes by
+/// its virtual key in the layout in use (see `crate::hotkeys::layout`), and is refused when
+/// no code stands for it. Otherwise it's the key as typed, or where it is for one that reads
+/// as something else with Shift (`!`, not 1).
+fn press_code(key: egui::Key, physical: Option<egui::Key>) -> Option<Code> {
+    #[cfg(windows)]
+    {
+        use crate::hotkeys::layout;
+        use egui::Key::*;
+        // The keypad sends these with Num Lock off, from where egui puts the digits. They keep
+        // the key they send, and 5 (Clear) has no code, so it's refused rather than saved as 5.
+        if matches!(key, Home | End | PageUp | PageDown | ArrowUp | ArrowDown | ArrowLeft | ArrowRight | Insert | Delete | Clear) {
+            return key_code(key);
+        }
+        if let Some(scan) = physical.and_then(scan_code) {
+            return layout::code_at(scan, layout::active());
+        }
+    }
+    key_code(key).or_else(|| physical.and_then(key_code))
+}
+
+/// The set-1 scan code of a key of the typing block, by where it sits on a US keyboard.
+#[cfg(windows)]
+fn scan_code(key: egui::Key) -> Option<u32> {
+    use egui::Key::*;
+    const ROWS: [&[egui::Key]; 4] = [
+        &[Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0, Minus, Equals],
+        &[Q, W, E, R, T, Y, U, I, O, P, OpenBracket, CloseBracket],
+        &[A, S, D, F, G, H, J, K, L, Semicolon, Quote, Backtick],
+        &[Backslash, Z, X, C, V, B, N, M, Comma, Period, Slash],
+    ];
+    if key == IntlBackslash {
+        return Some(0x56);
+    }
+    // Each row's scan codes run on from its first key's.
+    let first = [0x02, 0x10, 0x1E, 0x2B];
+    ROWS.iter().zip(first).find_map(|(row, first)| row.iter().position(|k| *k == key).map(|i| first + i as u32))
 }
 
 /// The keys that can be picked for a shortcut.
@@ -414,6 +470,15 @@ mod tests {
     use egui::{Event, Key, RawInput};
 
     #[test]
+    fn keypad_with_num_lock_off_keeps_the_key_it_sends() {
+        assert_eq!(press_code(Key::End, Some(Key::Num1)), Some(Code::End));
+        assert_eq!(press_code(Key::ArrowUp, Some(Key::Num8)), Some(Code::ArrowUp));
+        if cfg!(windows) {
+            assert_eq!(press_code(Key::Clear, Some(Key::Num5)), None);
+        }
+    }
+
+    #[test]
     fn settings_shortcut_needs_focus_and_the_exact_combination() {
         let combo = "control+Comma";
         let ctrl = egui::Modifiers::CTRL;
@@ -421,7 +486,8 @@ mod tests {
         for (focused, modifiers, opens) in [(true, ctrl, true), (false, ctrl, false), (true, command, false), (true, ctrl | command, false)] {
             let input = RawInput {
                 focused,
-                events: vec![Event::Key { key: Key::Comma, physical_key: Some(Key::Comma), pressed: true, repeat: false, modifiers }],
+                // No physical key, so it reads the same on any Windows layout.
+                events: vec![Event::Key { key: Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers }],
                 ..Default::default()
             };
             let mut state = egui::InputState::default().begin_pass(input.clone(), false, 1.0, Default::default());
