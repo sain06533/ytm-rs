@@ -50,7 +50,12 @@ impl App {
                     if self.repeats_one() {
                         self.play_current();
                     } else {
+                        let before = self.generation;
                         self.next();
+                        // Nothing started (the last song, or only hidden ones after it).
+                        if self.generation == before {
+                            self.park_at_start();
+                        }
                         // The last song ran out: radio's next songs carry on when they come.
                         self.ended = self.queue.at_end() && !self.buffering;
                         if self.ended {
@@ -349,6 +354,9 @@ impl App {
                 // shows where it now belongs, and one unpinned that isn't played anymore goes.
                 if self.page == Page::Home && !self.home_mood {
                     self.request_home(None);
+                } else {
+                    // Picked up by the next visit to Home.
+                    self.home_stale = true;
                 }
             }
             Resp::Suggest { query, round, terms, mut hits } => {
@@ -553,6 +561,9 @@ impl App {
             Resp::Related { generation, epoch, shelves } => {
                 self.related.on_page(generation, epoch, self.backend.api().epoch(), shelves);
             }
+            Resp::Suggestions { id, generation, epoch, batch } => {
+                self.suggested.on_resp(&id, generation, epoch, self.backend.api().epoch(), batch, now);
+            }
             Resp::ArtistPicture { id, pic } => {
                 self.artist_pics.insert(id, pic);
             }
@@ -560,6 +571,22 @@ impl App {
                 if self.playing_id() == Some(video_id.as_str()) {
                     log::info!("sponsorblock: {} segment(s) for {video_id}", segments.len());
                     self.segments = Some((video_id, segments));
+                }
+            }
+            Resp::Heatmap { video_id, heatmap } => {
+                match heatmap {
+                    Ok(heatmap) => {
+                        match &heatmap {
+                            Some(h) => log::info!("most replayed {video_id}: {:.0} s, peak {:?}", h.secs, h.peak.map(|p| (p * h.secs).round())),
+                            None => log::info!("most replayed {video_id}: none"),
+                        }
+                        self.heatmaps.insert(video_id, heatmap);
+                    }
+                    // Asked again the next time it plays.
+                    Err(e) => {
+                        log::warn!("most replayed {video_id}: {e}");
+                        self.heatmaps.remove(&video_id);
+                    }
                 }
             }
             Resp::LyricsExtras { video_id, source, target, extras, generation } => {
@@ -910,6 +937,8 @@ impl App {
                     && self.current_id() == Some(listed.as_str())
                     && let Some(track) = self.current().cloned()
                 {
+                    // What plays is known now: SponsorBlock may be asked about it.
+                    self.song_lookup = None;
                     let shown = match song {
                         // The song keeps the listed track's album and art when it has none.
                         Some(song) => {
@@ -941,7 +970,7 @@ impl App {
             Resp::MusicVideo { song, video } => {
                 self.music_videos.insert(song, video);
             }
-            Resp::PlayError { generation, msg, offer_backup_at } => self.on_play_error(generation, msg, offer_backup_at),
+            Resp::PlayError { generation, msg, offer_backup_at, without_premium } => self.on_play_error(generation, msg, offer_backup_at, without_premium),
             Resp::ServerQueue(q) => self.adopt_server_queue(q),
             Resp::Account { name, photo } => {
                 self.account_name = name.or(self.account_name.take());
@@ -1042,6 +1071,7 @@ impl App {
             picks_expanded: false,
         });
         self.home_loading = false;
+        self.home_stale = false;
         if self.page == Page::Home {
             self.loading = false;
         }
@@ -1235,7 +1265,7 @@ impl App {
     }
 
     /// A song couldn't play: skip it, or stop when skipping can't help.
-    fn on_play_error(&mut self, generation: u64, msg: String, offer_backup_at: Option<Duration>) {
+    fn on_play_error(&mut self, generation: u64, msg: String, offer_backup_at: Option<Duration>, without_premium: bool) {
         if generation == self.generation {
             if offer_backup_at.is_some_and(|at| self.offer_backup_stream(at)) {
                 return;
@@ -1243,7 +1273,6 @@ impl App {
             self.buffering = false;
             let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
             let has_next = !self.queue.at_end() && self.queue.index.is_some();
-            let age_restricted = msg.contains("age-restricted") || msg.contains("confirm your age");
             // Skipping can't help when the account is the problem: the rest of
             // an album like this needs it too. Stop on the song instead.
             if let Some(block) = account_block(&msg, self.logged_in) {
@@ -1254,7 +1283,8 @@ impl App {
                 });
                 return;
             }
-            let reason = if age_restricted { crate::tr!("status-age-restricted") } else { msg.as_str() };
+            let upload = self.current().is_some_and(crate::ytm::is_upload);
+            let reason = failure_reason(&msg, upload, without_premium && self.logged_in);
             if has_next && !self.jam.guest() && self.skip_streak < MAX_SKIPS {
                 // Don't stall the queue on one unplayable song.
                 self.skip_streak += 1;
@@ -1264,6 +1294,10 @@ impl App {
                 self.skip_streak = 0;
                 // The last song: radio's next songs, when they come, go on from it.
                 self.ended = !has_next;
+                // A guest's song is the room's to start again (`jam::sync`).
+                if self.ended && !self.jam.guest() {
+                    self.park_at_start();
+                }
                 self.toast(crate::tr!("status-track-failed", title = title.as_str(), reason = reason));
             }
         }
@@ -1279,6 +1313,7 @@ impl App {
         self.toast_after_unlike = None;
         self.ratings.reset();
         self.related.sync_account(self.backend.api().epoch());
+        self.suggested.sync_account(self.backend.api().epoch());
         self.logged_in = v;
         super::saved::reset(v);
         self.library_removals = Default::default();
@@ -1472,6 +1507,20 @@ enum AccountBlock {
     SignIn,
 }
 
+/// Why a song didn't play, as its toast says it. Without Premium, YouTube answers for the
+/// account's own uploads as it does for a video that's gone ("Video unavailable"), so
+/// that's said as what it is: only for an upload, as a video that is gone says the same.
+/// `without_premium` is set only for that answer; an age restriction still says so.
+fn failure_reason(msg: &str, upload: bool, without_premium: bool) -> &str {
+    if msg.contains("age-restricted") || msg.contains("confirm your age") {
+        crate::tr!("status-age-restricted")
+    } else if upload && without_premium {
+        crate::tr!("status-upload-premium")
+    } else {
+        msg
+    }
+}
+
 fn account_block(msg: &str, logged_in: bool) -> Option<AccountBlock> {
     let m = msg.to_ascii_lowercase();
     if m.contains("premium") {
@@ -1512,7 +1561,33 @@ mod home_videos_tests {
 
 #[cfg(test)]
 mod account_block_tests {
-    use super::account_block;
+    use super::{account_block, failure_reason};
+
+    #[test]
+    fn an_upload_without_premium_says_it_needs_premium() {
+        let gone = "[youtube] cy5_wOUTsfU: Video unavailable. This video is not available";
+        // An upload the account can't play without Premium: not "unavailable", nor a stop.
+        assert_eq!(failure_reason(gone, true, true), crate::tr!("status-upload-premium"));
+        assert!(account_block(gone, true).is_none());
+        // A song that's gone, or blocked here, keeps YouTube's words, Premium or not.
+        assert_eq!(failure_reason(gone, false, true), gone);
+        assert_eq!(failure_reason(gone, false, false), gone);
+        // An upload with Premium (or not known to be without it) failed for another reason.
+        assert_eq!(failure_reason(gone, true, false), gone);
+        assert_eq!(failure_reason("Sign in to confirm your age", false, false), crate::tr!("status-age-restricted"));
+    }
+
+    #[test]
+    fn an_upload_without_premium_keeps_other_reasons() {
+        // An age restriction says so, upload or not.
+        assert_eq!(failure_reason("LOGIN_REQUIRED: Sign in to confirm your age", true, true), crate::tr!("status-age-restricted"));
+        assert_eq!(failure_reason("This video is age-restricted", true, true), crate::tr!("status-age-restricted"));
+        // Rate limits, timeouts and network errors never set `without_premium` (backend `gone`),
+        // so they keep their own words.
+        for msg in ["HTTP status client error (429 Too Many Requests)", "operation timed out", "error sending request: connection reset"] {
+            assert_eq!(failure_reason(msg, true, false), msg);
+        }
+    }
 
     #[test]
     fn account_errors_stop_instead_of_skipping() {
