@@ -123,7 +123,7 @@ fun App(vm: AppViewModel) {
                     page == Page.DOWNLOADS -> DownloadsScreen(vm, player.mediaId)
                     page == Page.IMPORT -> ImportScreen(vm)
                     page == Page.LOGIN ->
-                        if (vm.signInBusy) LoadingBox() else LoginScreen(onCookies = { vm.onSignInCookies(it) })
+                        if (vm.signInBusy) LoadingBox() else LoginScreen(onCookies = { vm.onSignInCookies(it) }, onPastedCookies = { vm.signInWithPastedCookies(it) })
                     top is Screen.CollectionScreen -> CollectionScreen(vm, top, player.mediaId)
                     top is Screen.ArtistScreen -> ArtistScreen(vm, top, player.mediaId)
                     vm.tab == Tab.HOME -> HomeScreen(vm, player.mediaId)

@@ -18,8 +18,8 @@ android {
         // Want Android 15+ only? Set minSdk = 35.
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     // Release builds are signed with your own key when these environment variables are set

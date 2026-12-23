@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -32,6 +33,13 @@ data class PlayerState(
     val title: String = "",
     val artist: String = "",
     val artwork: String? = null,
+    val album: String? = null,
+    /** What the player is decoding, e.g. "Opus, 130 kbps" (null until it knows). */
+    val audioInfo: String? = null,
+    /** When the sleep timer pauses playback (epoch millis), or 0 when none is set. */
+    val sleepAt: Long = 0,
+    /** Pause when the song that is playing ends. */
+    val sleepAtSongEnd: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0,
@@ -66,6 +74,9 @@ class PlayerController(context: Context) {
     private var controller: MediaController? = null
     private val pending = ArrayList<(MediaController) -> Unit>()
     private var lastError: String? = null
+    private var sleepAt = 0L
+    private var sleepAtSongEnd = false
+    private var sleepJob: kotlinx.coroutines.Job? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -74,6 +85,12 @@ class PlayerController(context: Context) {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             lastError = null
+            // "At the end of this song": the next one has just started, so pause it.
+            if (sleepAtSongEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                sleepAtSongEnd = false
+                controller?.pause()
+                publish()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -140,6 +157,10 @@ class PlayerController(context: Context) {
             title = md?.title?.toString().orEmpty(),
             artist = md?.artist?.toString().orEmpty(),
             artwork = md?.artworkUri?.toString(),
+            album = md?.albumTitle?.toString(),
+            audioInfo = audioInfo(c),
+            sleepAt = sleepAt,
+            sleepAtSongEnd = sleepAtSongEnd,
             isPlaying = c.isPlaying,
             isBuffering = c.playbackState == Player.STATE_BUFFERING,
             positionMs = c.currentPosition.coerceAtLeast(0),
@@ -150,6 +171,47 @@ class PlayerController(context: Context) {
             currentIndex = c.currentMediaItemIndex,
             error = lastError,
         )
+    }
+
+    /** The codec and bitrate of the audio being decoded, as the player reports them. */
+    private fun audioInfo(c: MediaController): String? {
+        val group = c.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected } ?: return null
+        val f = group.getTrackFormat(0)
+        val codec = when (f.sampleMimeType) {
+            MimeTypes.AUDIO_OPUS -> "Opus"
+            MimeTypes.AUDIO_AAC -> "AAC"
+            MimeTypes.AUDIO_VORBIS -> "Vorbis"
+            MimeTypes.AUDIO_FLAC -> "FLAC"
+            MimeTypes.AUDIO_MPEG -> "MP3"
+            else -> f.sampleMimeType?.removePrefix("audio/")
+        }
+        val kbps = if (f.bitrate > 0) "${f.bitrate / 1000} kbps" else null
+        val hz = if (f.sampleRate > 0) "${f.sampleRate / 1000.0} kHz".replace(".0 ", " ") else null
+        return listOfNotNull(codec, kbps, hz).joinToString(", ").ifEmpty { null }
+    }
+
+    /** Pauses playback after [minutes] (null clears the timer). */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepAtSongEnd = false
+        sleepAt = if (minutes == null) 0L else System.currentTimeMillis() + minutes * 60_000L
+        if (minutes != null) {
+            sleepJob = scope.launch {
+                delay(minutes * 60_000L)
+                controller?.pause()
+                sleepAt = 0L
+                publish()
+            }
+        }
+        publish()
+    }
+
+    /** Pauses when the song that is playing ends. */
+    fun sleepAtEndOfSong(on: Boolean) {
+        sleepJob?.cancel()
+        sleepAt = 0L
+        sleepAtSongEnd = on
+        publish()
     }
 
     // ------------------------------------------------------------------ commands

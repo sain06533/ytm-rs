@@ -3,7 +3,8 @@
 ## ytm-rs, by grapedjuice
 
 This Android app is a port of **[ytm-rs](https://github.com/grapedjuice/ytm-rs)**, the native
-YouTube Music desktop client written in Rust by **grapedjuice** (GPL-3.0-only).
+YouTube Music desktop client written in Rust by **grapedjuice** (GPL-3.0-only). The desktop app
+has since been renamed **Aeri** (https://aerimusic.app); its code still lives in that repository.
 
 It is a Kotlin re-implementation of ytm-rs's way of talking to YouTube Music, not a
 copy of its Rust code or its desktop UI. What it takes from ytm-rs, file by file:
@@ -17,6 +18,11 @@ copy of its Rust code or its desktop UI. What it takes from ytm-rs, file by file
 | `Session.kt`, signed-in part of `YtmApi.kt`: SAPISIDHASH request signing, cookie-jar rotation rules (which `Set-Cookie`s count), reading the session from the youtube.com page, cookie rotation, library endpoints and playlist edits | `src/webmusic.rs`, `src/ytmapi.rs`, `src/ytm.rs` |
 | `Matcher.kt`: the whole song-matching method (queries, title/artist/length scoring, "sure" vs "to check") and its test cases | `src/transfer/mod.rs` |
 | `Importer.kt`: the idea of reading another service's playlist and matching it song by song | `src/transfer/` |
+| `Links.kt`: which pasted links mean what (YouTube, Spotify, Apple Music, Shazam, TikTok), how each service's page is read, and when an album link matches | `src/link.rs`, `src/elsewhere.rs` |
+| `Cookies.kt`: reading a Cookie header pasted from DevTools; the stricter "has a SAPISID" rule and the clearer first-page errors in `Session.kt` / `YtmApi.kt` | `src/ui/account.rs`, `src/webmusic.rs`, `src/ytmapi.rs` |
+| `LyricsProviders.kt`: Aeri's lyrics proxy, its provider stream and which provider is preferred; TTML and QRC lyric formats (line level) | `src/lyrics.rs`, `lyrics-server/` |
+| `PlaylistExport.kt`: the CSV / JSON a playlist is exported as, and the formula guard | `src/playlist_export.rs` |
+| `Parsers.kt`: Speed dial in YouTube Music's grid form, "load more" tokens from a list of commands, search suggestions | `src/ytm.rs` |
 | `Downloads.kt`, `Streams.kt` (`resolveDownload`): ranged downloads of a stream, preferring AAC | `src/downloads.rs`, `src/innertube.rs` |
 
 The unit tests reuse ytm-rs's own test vectors for HLS playlists and dubbed audio.

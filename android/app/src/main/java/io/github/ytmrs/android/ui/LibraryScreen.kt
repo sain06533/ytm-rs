@@ -129,7 +129,7 @@ private fun LikedSongs(vm: AppViewModel, currentId: String?) {
                     ) {
                         Button(onClick = { vm.playCollection(songs, 0) }, enabled = songs.isNotEmpty()) { Text("Play") }
                         OutlinedButton(onClick = { vm.shuffleCollection(songs) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
-                        OutlinedButton(onClick = { vm.download(songs, "Liked songs") }, enabled = songs.isNotEmpty()) { Text("Download all") }
+                        OutlinedButton(onClick = { vm.downloadList(songs, "Liked songs") }, enabled = songs.isNotEmpty()) { Text("Download all") }
                     }
                 }
                 itemsIndexed(songs) { index, track ->

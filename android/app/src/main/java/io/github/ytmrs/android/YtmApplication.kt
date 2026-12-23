@@ -2,7 +2,10 @@ package io.github.ytmrs.android
 
 import android.app.Application
 import android.content.Context
+import io.github.ytmrs.android.core.ElsewhereReader
 import io.github.ytmrs.android.core.Http
+import io.github.ytmrs.android.core.LinkResolver
+import io.github.ytmrs.android.core.LyricsService
 import io.github.ytmrs.android.core.LrcLib
 import io.github.ytmrs.android.core.Session
 import io.github.ytmrs.android.core.StreamResolver
@@ -30,7 +33,12 @@ class AppContainer(context: Context) {
     val downloads = DownloadManager(context, streams, http, settings)
 
     // LRCLib asks clients to say who they are. Point this at your own fork if you publish one.
-    val lyrics = LrcLib(http, "ytm-android/${BuildConfig.VERSION_NAME} ($PROJECT_URL)")
+    private val userAgent = "ytm-android/${BuildConfig.VERSION_NAME} ($PROJECT_URL)"
+    val lyrics = LrcLib(http, userAgent)
+    val lyricsService = LyricsService(http, lyrics, userAgent)
+
+    /** Opens pasted links to songs and albums on other services. */
+    val links = LinkResolver(api, ElsewhereReader(http))
 
     private val _signedIn = MutableStateFlow(false)
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()

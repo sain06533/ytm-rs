@@ -15,4 +15,9 @@ class Settings(context: Context) {
     var perListFolders: Boolean
         get() = prefs.getBoolean("perListFolders", true)
         set(value) = prefs.edit().putBoolean("perListFolders", value).apply()
+
+    /** Put an album in a folder for its artist, inside the folder for the album itself (Artist/Album). */
+    var artistFolders: Boolean
+        get() = prefs.getBoolean("artistFolders", false)
+        set(value) = prefs.edit().putBoolean("artistFolders", value).apply()
 }

@@ -84,3 +84,68 @@ fun AddToPlaylistDialog(vm: AppViewModel, tracks: List<Track>) {
         },
     )
 }
+
+
+/** Pause playback after a while, or when the song ends. */
+@Composable
+fun SleepTimerDialog(vm: AppViewModel, player: io.github.ytmrs.android.playback.PlayerState, onClose: () -> Unit) {
+    val on = player.sleepAt > 0 || player.sleepAtSongEnd
+    val left = if (player.sleepAt > 0) ((player.sleepAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1) else 0
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                if (on) {
+                    Text(
+                        if (player.sleepAtSongEnd) "Pausing when this song ends." else "Pausing in about $left min.",
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                for (min in listOf(15, 30, 45, 60)) {
+                    Text(
+                        "$min minutes",
+                        modifier = Modifier.fillMaxWidth().clickable { vm.player.setSleepTimer(min); onClose() }.padding(vertical = 12.dp),
+                    )
+                }
+                Text(
+                    "At the end of this song",
+                    modifier = Modifier.fillMaxWidth().clickable { vm.player.sleepAtEndOfSong(true); onClose() }.padding(vertical = 12.dp),
+                )
+            }
+        },
+        confirmButton = {
+            if (on) TextButton(onClick = { vm.player.setSleepTimer(null); vm.player.sleepAtEndOfSong(false); onClose() }) { Text("Turn off") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}
+
+/** What is playing and how it is being decoded. */
+@Composable
+fun SongInfoDialog(player: io.github.ytmrs.android.playback.PlayerState, downloaded: Boolean, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Song info") },
+        text = {
+            Column {
+                InfoLine("Title", player.title)
+                InfoLine("Artist", player.artist)
+                player.album?.let { InfoLine("Album", it) }
+                if (player.durationMs > 0) InfoLine("Length", formatTime(player.durationMs))
+                InfoLine("Audio", player.audioInfo ?: "Not known yet")
+                InfoLine("Source", if (downloaded) "Downloaded file" else "Streamed from YouTube Music")
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}

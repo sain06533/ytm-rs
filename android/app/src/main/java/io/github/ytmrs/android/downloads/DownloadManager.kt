@@ -39,8 +39,8 @@ class DownloadManager(
 
     data class Item(
         val track: Track,
-        /** Name of the folder (inside the chosen one) to put it in, or null for the chosen folder itself. */
-        val folder: String?,
+        /** Folders (inside the chosen one, outermost first) to put it in; empty for the chosen folder itself. */
+        val folder: List<String> = emptyList(),
         val status: Status = Status.QUEUED,
         val done: Long = 0,
         val total: Long = 0,
@@ -77,8 +77,8 @@ class DownloadManager(
     }
 
     /** Queues [tracks] (skipping ones already saved or queued) and starts the service. */
-    fun enqueue(tracks: List<Track>, folder: String?) {
-        val subfolder = if (settings.perListFolders) folder?.let { DownloadNames.sanitize(it) } else null
+    fun enqueue(tracks: List<Track>, folder: List<String>) {
+        val subfolder = folder.map { DownloadNames.sanitize(it) }
         // A song cancelled earlier can be asked for again.
         cancelled = cancelled - tracks.map { it.videoId }.toSet()
         _queue.update { current ->
@@ -158,9 +158,10 @@ class DownloadManager(
     private fun download(item: Item, onChange: () -> Unit, stopped: () -> Boolean) {
         val track = item.track
         val root = folderOrNull() ?: throw IllegalStateException("The download folder isn't available. Pick it again in Settings.")
-        val dir = if (item.folder == null) root else {
-            root.findFile(item.folder)?.takeIf { it.isDirectory } ?: root.createDirectory(item.folder)
-                ?: throw IllegalStateException("Couldn't create the folder \"${item.folder}\"")
+        var dir: DocumentFile = root
+        for (name in item.folder) {
+            dir = dir.findFile(name)?.takeIf { it.isDirectory } ?: dir.createDirectory(name)
+                ?: throw IllegalStateException("Couldn't create the folder \"$name\"")
         }
         var lastFailure: Exception? = null
         for (attempt in 0 until 2) {

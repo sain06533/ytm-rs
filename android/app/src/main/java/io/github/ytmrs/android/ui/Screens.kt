@@ -1,5 +1,6 @@
 package io.github.ytmrs.android.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import io.github.ytmrs.android.R
 import io.github.ytmrs.android.Screen
 import io.github.ytmrs.android.UiState
 import io.github.ytmrs.android.core.Card
+import io.github.ytmrs.android.core.PlaylistExport
 import io.github.ytmrs.android.core.SearchFilter
 import io.github.ytmrs.android.core.Track
 
@@ -80,13 +82,13 @@ fun SearchScreen(vm: AppViewModel, currentId: String?) {
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = vm.query,
-            onValueChange = { vm.query = it },
+            onValueChange = { vm.onQueryChanged(it) },
             singleLine = true,
-            placeholder = { Text("Search YouTube Music") },
+            placeholder = { Text("Search or paste a link") },
             leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
             trailingIcon = {
                 if (vm.query.isNotEmpty()) {
-                    IconButton(onClick = { vm.query = "" }) {
+                    IconButton(onClick = { vm.onQueryChanged("") }) {
                         Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear")
                     }
                 }
@@ -111,9 +113,24 @@ fun SearchScreen(vm: AppViewModel, currentId: String?) {
             }
         }
         Spacer(Modifier.height(4.dp))
+        if (vm.suggestions.isNotEmpty()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(vm.suggestions) { text ->
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.pickSuggestion(text) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
+            }
+            return@Column
+        }
         when (val s = vm.search) {
             null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Find songs, albums, artists and playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Find songs, albums, artists and playlists, or paste a link", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             is UiState.Loading -> LoadingBox()
             is UiState.Error -> ErrorBox(s.message, onRetry = { vm.runSearch() })
@@ -185,10 +202,17 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
                                 Text("Shuffle")
                             }
                         }
+                        PlaylistExport.totalTime(page.tracks)?.let { total ->
+                            Text(
+                                "${page.tracks.size} songs • $total",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         val signedIn by vm.signedIn.collectAsStateWithLifecycle()
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { vm.download(page.tracks, page.title) }, enabled = page.tracks.isNotEmpty()) {
+                            TextButton(onClick = { vm.downloadCollection(page) }, enabled = page.tracks.isNotEmpty()) {
                                 Icon(painterResource(R.drawable.ic_download), contentDescription = null)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Download")
@@ -201,6 +225,7 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
                                     TextButton(onClick = { vm.saveToLibrary(page, true) }) { Text("Save") }
                                 }
                             }
+                            ExportMenu(vm, page)
                         }
                         page.description?.let {
                             Spacer(Modifier.height(12.dp))
@@ -294,7 +319,7 @@ fun AboutScreen() {
         SectionHeading("Credits")
         Text(
             "This app is an Android port of ytm-rs, the native YouTube Music desktop client written " +
-                "in Rust by grapedjuice. The way it talks to YouTube Music (the API requests, the " +
+                "in Rust by grapedjuice (the desktop app is now called Aeri, aerimusic.app). The way it talks to YouTube Music (the API requests, the " +
                 "stream clients, the parsing, the lyrics matching) follows their work, and this " +
                 "project would not exist without it. Thank you!",
             style = MaterialTheme.typography.bodyMedium,
@@ -302,11 +327,14 @@ fun AboutScreen() {
         TextButton(onClick = { uri.openUri("https://github.com/grapedjuice/ytm-rs") }) {
             Text("github.com/grapedjuice/ytm-rs")
         }
+        TextButton(onClick = { uri.openUri("https://aerimusic.app") }) {
+            Text("aerimusic.app")
+        }
 
         SectionHeading("Also thanks to")
         Text(
             "yt-dlp, whose client definitions ytm-rs and this app mirror.\n" +
-                "LRCLib (lrclib.net) for synced lyrics.\n" +
+                "LRCLib (lrclib.net), Aeri's lyrics service and its providers for synced lyrics.\n" +
                 "AndroidX Media3, Jetpack Compose, OkHttp and Coil.",
             style = MaterialTheme.typography.bodyMedium,
         )

@@ -44,6 +44,8 @@ data class CollectionPage(
     val continuation: String?,
     /** The id to save it to the library with (an album's `OLAK5uy_…`, a playlist's `PL…`). */
     val playlistId: String? = null,
+    /** An album's artist, as its header credits them. */
+    val artist: String? = null,
 )
 
 data class ArtistPage(
@@ -58,8 +60,8 @@ data class ArtistPage(
 
 data class LyricLine(val startMs: Long, val text: String)
 
-/** [synced] lyrics have a start time per line; plain ones have startMs = -1. */
-data class Lyrics(val lines: List<LyricLine>, val synced: Boolean)
+/** [synced] lyrics have a start time per line; plain ones have startMs = -1. [source] names where they came from. */
+data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String? = null)
 
 enum class SearchFilter(val label: String, val params: String) {
     SONGS("Songs", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),

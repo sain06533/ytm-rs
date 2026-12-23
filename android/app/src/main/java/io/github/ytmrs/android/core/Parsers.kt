@@ -183,13 +183,98 @@ object Parsers {
         return if (entries.isEmpty()) null else Shelf(title, entries)
     }
 
-    fun shelves(contents: List<JSONObject>): List<Shelf> = contents.mapNotNull { shelf(it) }
+    /**
+     * YouTube Music can send the Speed dial in both its old carousel and the newer grid
+     * (`musicGridCarouselShelfViewModel`) while it rolls the grid out: the grid's is kept.
+     */
+    fun shelves(contents: List<JSONObject>): List<Shelf> {
+        val parsed = contents.mapNotNull { s ->
+            val g = s.obj("musicGridCarouselShelfViewModel")
+            if (g != null) gridShelf(g)?.let { Triple(true, it, gridIsSpeedDial(g)) }
+            else shelf(s)?.let { Triple(false, it, false) }
+        }
+        val gridDialTitles = parsed.filter { it.first && it.third }.map { it.second.title.lowercase() }
+        return parsed.filter { (grid, shelf, _) -> grid || shelf.title.lowercase() !in gridDialTitles }.map { it.second }
+    }
+
+    private fun gridIsSpeedDial(g: JSONObject): Boolean {
+        val headline = g.str("header", "sectionHeaderViewModel", "headline", "content").orEmpty()
+        return headline.equals("speed dial", ignoreCase = true) ||
+            g.objs("contents").any { it.str("lockupViewModel", "contentType") == "LOCKUP_CONTENT_TYPE_SPEED_DIAL" }
+    }
+
+    /** A shelf in YouTube Music's view-model form, which the web client uses for the Speed dial. */
+    private fun gridShelf(g: JSONObject): Shelf? {
+        val dial = gridIsSpeedDial(g)
+        val headline = g.str("header", "sectionHeaderViewModel", "headline", "content")?.takeIf { it.isNotEmpty() }
+        val title = headline ?: if (dial) "Speed dial" else return null
+        val entries = g.objs("contents").mapNotNull { lockupEntry(it.obj("lockupViewModel")) }
+        return if (entries.isEmpty()) null else Shelf(title, entries)
+    }
+
+    /** A lockup view model as a tile: its title, the line under it, its picture and what its tap opens. */
+    fun lockupEntry(r: JSONObject?): Entry? {
+        if (r == null) return null
+        val title = r.str("metadata", "lockupMetadataViewModel", "title", "content")?.takeIf { it.isNotEmpty() } ?: return null
+        val tap = r.obj("rendererContext", "commandContext", "onTap", "innertubeCommand") ?: return null
+        val parts = r.objs("metadata", "lockupMetadataViewModel", "metadata", "contentMetadataViewModel", "metadataRows")
+            .flatMap { it.objs("metadataParts") }
+        val subtitle = parts.mapNotNull { it.str("text", "content") }.filter { it.isNotEmpty() }.joinToString(" • ")
+        val artists = parts.flatMap { lockupArtists(it.obj("text")) }
+        val image = r.obj("contentImage")
+        val sources = image.objs("thumbnailViewModel", "image", "sources").ifEmpty {
+            image.objs("collectionThumbnailViewModel", "primaryThumbnail", "thumbnailViewModel", "image", "sources")
+        }
+        val thumb = hiRes(sources.lastOrNull()?.optString("url")?.takeIf { it.isNotEmpty() }, 400)
+
+        val videoId = tap.str("watchEndpoint", "videoId")?.takeIf { it.isNotEmpty() }
+        if (videoId != null) return Track(videoId, title, artists, null, null, thumb)
+        val list = tap.str("watchPlaylistEndpoint", "playlistId")?.takeIf { it.isNotEmpty() }
+        if (list != null) return Card(CardKind.PLAYLIST, title, subtitle, thumb, null, null, list)
+        val t = target(tap) ?: return null
+        return Card(t.kind, title, subtitle, thumb, t.browseId, t.videoId, t.playlistId)
+    }
+
+    /** The artists linked in a lockup's text ("A & B"), each named by the part of it their command covers. */
+    private fun lockupArtists(text: JSONObject?): List<String> {
+        val content = text.str("content") ?: return emptyList()
+        val runs = text.objs("commandRuns")
+        val out = ArrayList<String>()
+        for (run in runs) {
+            val be = run.obj("onTap", "innertubeCommand", "browseEndpoint") ?: continue
+            val type = be.str("browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType")
+            if (type != PAGE_ARTIST && type != PAGE_CHANNEL) continue
+            val start = run.optInt("startIndex", -1)
+            val len = run.optInt("length", -1)
+            val name = if (start >= 0 && len > 0 && start + len <= content.length) content.substring(start, start + len)
+            else if (runs.size == 1) content else continue
+            if (name.isNotEmpty() && name !in out) out.add(name)
+        }
+        return out
+    }
+
+    // -------------------------------------------------------------- search suggestions
+
+    /** The typed-ahead suggestions of a `music/get_search_suggestions` answer, past searches included. */
+    fun suggestions(v: JSONObject): List<String> {
+        val items = ArrayList<JSONObject>()
+        for (section in v.objs("contents")) {
+            items.addAll(section.objs("searchSuggestionsSectionRenderer", "contents"))
+        }
+        return items.mapNotNull { i ->
+            val r = i.obj("historySuggestionRenderer") ?: i.obj("searchSuggestionRenderer")
+            textOf(r.obj("suggestion"))
+        }.distinct()
+    }
 
     fun shelfToken(node: Any?): String? =
         node.str("continuations", 0, "nextContinuationData", "continuation")
 
+    /** The token of a trailing "load more" item: its command, or one of several (a playlist sorted by votes). */
     fun itemToken(items: List<JSONObject>): String? = items.firstNotNullOfOrNull {
-        it.str("continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token")
+        val more = it.obj("continuationItemRenderer", "continuationEndpoint")
+        more.str("continuationCommand", "token")
+            ?: more.objs("commandExecutorCommand", "commands").firstNotNullOfOrNull { c -> c.str("continuationCommand", "token") }
     }
 
     // -------------------------------------------------------------------- search
@@ -297,7 +382,7 @@ object Parsers {
                     it.str("musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "playlistId")
                 }
         } else id.removePrefix("VL")
-        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token, playlistId)
+        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token, playlistId, if (isAlbum) strapline else null)
     }
 
     /** Rows and next token of a playlist continuation. */

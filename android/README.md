@@ -6,7 +6,7 @@ An unofficial, open-source **YouTube Music player for Android**, ported from
 Native Kotlin + Jetpack Compose, with Media3 for playback. Built for **Android 16 (API 36)**
 and follows Android 15's rules (foreground-service types, edge-to-edge). Runs on Android 8.0+.
 
-## What works (v0.2)
+## What works (v0.3)
 
 - Home feed, search (songs, albums, artists, playlists, videos), album / playlist / artist pages
 - Background playback with a media notification, lock-screen and Bluetooth controls; a song's radio
@@ -17,9 +17,25 @@ and follows Android 15's rules (foreground-service types, edge-to-edge). Runs on
 - **Import playlists from other apps**: a public Spotify link, a CSV export (Exportify, TuneMyMusic
   and similar), a text file or a pasted "Artist - Title" list. Each song is matched on YouTube Music
   with ytm-rs's matching rules, and you review the matches before the playlist is created
+- **Paste a link** into search: YouTube and YouTube Music songs, albums, artists and playlists, and
+  songs and albums from Spotify, Apple Music, Shazam and TikTok (found on YouTube Music by title,
+  artists and length). A Spotify playlist link opens the import
+- **Search suggestions** as you type
+- **Better lyrics**: Aeri's lyrics service (several providers) with LRCLib as the fallback
+- **Sign in by pasting cookies** if Google won't sign you in inside the app
+- **Export a playlist** as CSV or JSON, with its total play time in the header
+- **Sleep timer** (15 to 60 minutes, or at the end of the song) and **Song info** (codec, bitrate) in the
+  player's menu
+- **Speed dial** on Home in YouTube Music's newer layout; artist folders for downloaded albums
 - **Downloads into a folder you choose** (Android's folder picker): single songs, whole albums,
   playlists or liked songs, with a progress notification. Downloaded songs play from the file,
   with no data use
+
+## From the desktop app, not here
+
+Aeri's other new desktop features aren't ported: themes, the mini player and tray, keyboard shortcuts,
+Listen together / Jam, Sing mode, word-by-word lyrics and translations, extra audio sources and
+FLAC, MP3 conversion, crossfade, history and stats. Some don't fit a phone; the rest are candidates.
 
 ## What isn't there yet
 
@@ -105,7 +121,7 @@ breaks, check what upstream changed and update them together. Parsing lives in `
 
 ## Status and honesty
 
-The `core` package is compiled and tested (47 tests, including ytm-rs's own test cases for the
+The `core` package is compiled and tested (74 tests, including ytm-rs's own test cases for the
 song matcher, HLS and dubbed audio) but has **not been run against live YouTube or Spotify
 responses**. The Android layer (Compose screens, services, the sign-in WebView, the folder picker)
 is written against the documented APIs and only gets its real test on your device and in CI.

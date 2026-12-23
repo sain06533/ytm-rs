@@ -54,7 +54,7 @@ class YtmApi(
             if (c.startsWith("__Secure-YEC=")) c.removePrefix("__Secure-YEC=").substringBefore(';').ifEmpty { null } else null
         }
         val visitor = cookie ?: between(html, "\"VISITOR_DATA\":\"", "\"")
-            ?: throw ApiException("No YouTube visitor ID on the page")
+            ?: throw shortPage(html, res.url.contains("consent."))
         val version = between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"")
             ?: between(html, "\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"", "\"")
             ?: FALLBACK_VERSION
@@ -62,6 +62,18 @@ class YtmApi(
     }
 
     fun visitorData(fresh: Boolean = false): String = web(fresh).visitorData
+
+    /** Why music.youtube.com sent a page without a visitor ID: Google's bot check, a consent page, nothing, or the region. */
+    private fun shortPage(html: String, consent: Boolean): ApiException {
+        val lower = html.lowercase()
+        return when {
+            listOf("google.com/sorry", "unusual traffic", "recaptcha").any { lower.contains(it) } ->
+                ApiException("Google is asking this connection for a bot check. Try again later, or from another network.")
+            consent -> ApiException("music.youtube.com asked to accept its cookies first. Try again.")
+            html.isBlank() -> ApiException("music.youtube.com sent an empty page. Try again.")
+            else -> ApiException("YouTube Music isn't available from this connection's country.")
+        }
+    }
 
     /** POSTs [body] to `/youtubei/v1/<endpoint>`, retrying once with fresh page data. */
     fun call(endpoint: String, body: JSONObject, auth: Auth = Auth.ANON): JSONObject {
@@ -130,8 +142,12 @@ class YtmApi(
             20_000,
         )
         if (!res.ok) throw ApiException("youtube.com answered HTTP ${res.code}", res.code)
-        val s = Session.fromPage(cookie, res.body) ?: throw ApiException("Not signed in to YouTube", 401)
-        if (!s.hasSapisid) throw ApiException("The sign-in has no SAPISID cookie", 401)
+        var s = Session.fromPage(cookie, res.body) ?: throw ApiException("Not signed in to YouTube", 401)
+        // Google may have replaced cookies in this very answer; keep them on a brand-new sign-in too.
+        s = s.updated(res.headers["set-cookie"].orEmpty(), year()) ?: s
+        if (!s.hasAuthCookie) {
+            throw ApiException("Those cookies have no SAPISID. Copy the whole Cookie header of a signed-in music.youtube.com request.", 401)
+        }
         return s
     }
 
@@ -181,6 +197,12 @@ class YtmApi(
     fun search(query: String, filter: SearchFilter): SearchPage {
         val v = call("search", JSONObject().put("query", query).put("params", filter.params))
         return Parsers.searchPage(v, filter)
+    }
+
+    /** What to offer while the person types: past searches and completions. */
+    fun suggestions(input: String): List<String> {
+        if (input.isBlank()) return emptyList()
+        return Parsers.suggestions(call("music/get_search_suggestions", JSONObject().put("input", input), Auth.OPTIONAL))
     }
 
     fun searchMore(token: String, filter: SearchFilter): SearchPage {

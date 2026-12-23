@@ -56,7 +56,7 @@ object Importer {
 
     private val TITLE_HEADERS = listOf("track name", "track title", "song name", "song title", "track", "title", "song", "name")
     private val ARTIST_HEADERS = listOf("artist name(s)", "artist names", "artist name", "artists", "artist", "album artist name(s)")
-    private val DURATION_HEADERS = listOf("duration (ms)", "duration_ms", "duration ms", "duration", "length", "time")
+    private val DURATION_HEADERS = listOf("duration (ms)", "duration_ms", "duration ms", "durationseconds", "duration (s)", "duration_seconds", "duration", "length", "time")
 
     private fun column(header: List<String>, names: List<String>): Int {
         for (n in names) {

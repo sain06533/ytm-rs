@@ -17,6 +17,11 @@ import io.github.ytmrs.android.core.CardKind
 import io.github.ytmrs.android.core.CollectionPage
 import io.github.ytmrs.android.core.Entry
 import io.github.ytmrs.android.core.ImportedList
+import io.github.ytmrs.android.core.Cookies
+import io.github.ytmrs.android.core.Link
+import io.github.ytmrs.android.core.LinkTarget
+import io.github.ytmrs.android.core.Links
+import io.github.ytmrs.android.core.PlaylistExport
 import io.github.ytmrs.android.core.Importer
 import io.github.ytmrs.android.core.Lyrics
 import io.github.ytmrs.android.core.Match
@@ -182,6 +187,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Sign in with the Cookie header of a browser that is signed in to music.youtube.com. */
+    fun signInWithPastedCookies(text: String) {
+        val cookie = Cookies.normalizeHeader(text)
+        if (cookie.isEmpty()) {
+            notice = "Paste the Cookie header first"
+            return
+        }
+        onSignInCookies(cookie)
+    }
+
     fun signOut() {
         container.signOut()
         notice = "Signed out"
@@ -273,6 +288,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var searchToken: String? = null
     private var searchJob: Job? = null
 
+    /** Typed-ahead suggestions for what's in the search box. */
+    var suggestions by mutableStateOf<List<String>>(emptyList())
+        private set
+    private var suggestJob: Job? = null
+
+    /** The search box changed. A pasted link opens at once; anything else asks for suggestions. */
+    fun onQueryChanged(text: String) {
+        val grew = text.length - query.length
+        query = text
+        suggestJob?.cancel()
+        if (text.isBlank()) {
+            suggestions = emptyList()
+            return
+        }
+        if (grew > 8) Links.parse(text)?.let {
+            openLink(it)
+            return
+        }
+        suggestJob = viewModelScope.launch {
+            delay(250)
+            io { api.suggestions(text.trim()) }.onSuccess { if (query == text) suggestions = it }
+        }
+    }
+
+    fun pickSuggestion(text: String) {
+        query = text
+        suggestions = emptyList()
+        runSearch()
+    }
+
     fun selectFilter(f: SearchFilter) {
         filter = f
         if (query.isNotBlank()) runSearch()
@@ -281,6 +326,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun runSearch() {
         val q = query.trim()
         if (q.isEmpty()) return
+        suggestions = emptyList()
+        suggestJob?.cancel()
+        Links.parse(q)?.let {
+            openLink(it)
+            return
+        }
         val f = filter
         search = UiState.Loading
         searchToken = null
@@ -310,6 +361,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     searchHasMore = result.continuation != null
                 }
                 .onFailure { searchHasMore = false }
+        }
+    }
+
+    // --------------------------------------------------------------------- links
+
+    /** Opens what a pasted link names: a song starts playing, a page opens, another service's song is found. */
+    fun openLink(link: Link) {
+        when (link) {
+            is Link.Song -> viewModelScope.launch {
+                notice = "Opening the song…"
+                io { api.radio(link.id) }
+                    .onSuccess { radio ->
+                        if (radio.isEmpty()) {
+                            notice = "Couldn't open that song"
+                        } else {
+                            player.play(radio)
+                            link.startSec?.let { player.seekTo(it * 1000L) }
+                        }
+                    }
+                    .onFailure { notice = describe(it) }
+            }
+            is Link.Page -> if (link.kind == CardKind.ARTIST) openArtist(link.id, "Artist") else openCollection(link.id, "Album")
+            is Link.Playlist -> openCollection(link.id, "Playlist")
+            is Link.SpotifyPlaylist -> {
+                importReset()
+                page = Page.IMPORT
+                importFromSpotifyId(link.id)
+            }
+            is Link.Elsewhere -> viewModelScope.launch {
+                notice = "Looking for it on YouTube Music…"
+                io { container.links.resolve(link.item) }
+                    .onSuccess { target ->
+                        when (target) {
+                            is LinkTarget.PlayTrack -> playSong(target.track)
+                            is LinkTarget.OpenCard -> openCard(target.card)
+                            is LinkTarget.Search -> {
+                                tab = Tab.SEARCH
+                                stack.clear()
+                                page = null
+                                query = target.query
+                                runSearch()
+                                notice = "Not sure which one it is. Here's a search for it."
+                            }
+                            is LinkTarget.ImportSpotify -> {
+                                importReset()
+                                page = Page.IMPORT
+                                importFromSpotifyId(target.id)
+                            }
+                            null -> notice = "That link doesn't name a song"
+                        }
+                    }
+                    .onFailure { notice = "Couldn't read that link: ${describe(it)}" }
+            }
         }
     }
 
@@ -504,6 +608,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             transfer.error = "That doesn't look like a Spotify playlist link."
             return
         }
+        importFromSpotifyId(id)
+    }
+
+    fun importFromSpotifyId(id: String) {
         transfer.error = null
         transfer.phase = ImportPhase.READING
         importJob = viewModelScope.launch {
@@ -622,8 +730,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         perListFolders = on
     }
 
-    /** Downloads [tracks]; [folder] names the album/playlist they belong to (null for a single song). */
-    fun download(tracks: List<Track>, folder: String? = null) {
+    var artistFolders by mutableStateOf(settings.artistFolders)
+        private set
+
+    fun updateArtistFolders(on: Boolean) {
+        settings.artistFolders = on
+        artistFolders = on
+    }
+
+    /** An album or playlist, in its own folder (and the artist's, for albums, when that is on). */
+    fun downloadCollection(page: CollectionPage) {
+        val folder = when {
+            !perListFolders -> emptyList()
+            page.isAlbum && artistFolders && !page.artist.isNullOrBlank() -> listOf(page.artist, page.title)
+            else -> listOf(page.title)
+        }
+        download(page.tracks, folder)
+    }
+
+    /** A list of songs (liked songs, say) in a folder named [name] when folders per list are on. */
+    fun downloadList(tracks: List<Track>, name: String) =
+        download(tracks, if (perListFolders) listOf(name) else emptyList())
+
+    /** Downloads [tracks] into [folder] (folders inside the chosen one, outermost first). */
+    fun download(tracks: List<Track>, folder: List<String> = emptyList()) {
         if (tracks.isEmpty()) return
         if (!downloads.hasFolder()) {
             notice = "Choose where to save downloads first"
@@ -648,6 +778,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playDownloaded(index: Int) {
         player.play(downloaded.map { it.toTrack() }, index)
+    }
+
+    // ------------------------------------------------------------------- export
+
+    /** Writes the playlist's songs as CSV or JSON to the file the person chose. */
+    fun exportPlaylist(page: CollectionPage, asJson: Boolean, uri: Uri) {
+        viewModelScope.launch {
+            io {
+                val text = if (asJson) PlaylistExport.json(page) else PlaylistExport.csv(page.tracks)
+                getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    ?: throw ApiException("Couldn't write to that file")
+            }
+                .onSuccess { notice = "Saved ${songs(page.tracks.size)}" }
+                .onFailure { notice = describe(it) }
+        }
     }
 
     // ------------------------------------------------------------------- playback
@@ -689,12 +834,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /** Looks lyrics up once the song's length is known (it picks the matching version). */
-    fun loadLyrics(mediaId: String, title: String, artist: String, durationMs: Long) {
+    fun loadLyrics(mediaId: String, title: String, artist: String, album: String?, durationMs: Long) {
         if (durationMs <= 0 || lyricsMediaId == mediaId) return
         lyricsMediaId = mediaId
         lyrics = UiState.Loading
         viewModelScope.launch {
-            io { container.lyrics.find(title, artist, (durationMs / 1000).toInt()) }
+            io { container.lyricsService.find(mediaId, title, artist, album, (durationMs / 1000).toInt()) }
                 .onSuccess { if (lyricsMediaId == mediaId) lyrics = UiState.Ready(it) }
                 .onFailure { if (lyricsMediaId == mediaId) lyrics = UiState.Error(describe(it)) }
         }

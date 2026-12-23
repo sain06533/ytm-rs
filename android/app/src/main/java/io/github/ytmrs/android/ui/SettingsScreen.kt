@@ -102,6 +102,18 @@ fun SettingsScreen(vm: AppViewModel) {
             Switch(checked = vm.perListFolders, onCheckedChange = { vm.updatePerListFolders(it) })
         }
         Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Artist folder for albums")
+                Text(
+                    "An album goes in its artist's folder: Artist / Album. Needs the setting above.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = vm.artistFolders, onCheckedChange = { vm.updateArtistFolders(it) }, enabled = vm.perListFolders)
+        }
+        Spacer(Modifier.height(8.dp))
         Text(
             "Songs are saved as .m4a (AAC) files named \"Artist - Title\". Downloaded songs play from the file, with no data use.",
             style = MaterialTheme.typography.bodySmall,

@@ -1,0 +1,2442 @@
+diff --git a/android/CREDITS.md b/android/CREDITS.md
+index 587102e..d25b4db 100644
+--- a/android/CREDITS.md
++++ b/android/CREDITS.md
+@@ -3,7 +3,8 @@
+ ## ytm-rs, by grapedjuice
+ 
+ This Android app is a port of **[ytm-rs](https://github.com/grapedjuice/ytm-rs)**, the native
+-YouTube Music desktop client written in Rust by **grapedjuice** (GPL-3.0-only).
++YouTube Music desktop client written in Rust by **grapedjuice** (GPL-3.0-only). The desktop app
++has since been renamed **Aeri** (https://aerimusic.app); its code still lives in that repository.
+ 
+ It is a Kotlin re-implementation of ytm-rs's way of talking to YouTube Music, not a
+ copy of its Rust code or its desktop UI. What it takes from ytm-rs, file by file:
+@@ -17,6 +18,11 @@ copy of its Rust code or its desktop UI. What it takes from ytm-rs, file by file
+ | `Session.kt`, signed-in part of `YtmApi.kt`: SAPISIDHASH request signing, cookie-jar rotation rules (which `Set-Cookie`s count), reading the session from the youtube.com page, cookie rotation, library endpoints and playlist edits | `src/webmusic.rs`, `src/ytmapi.rs`, `src/ytm.rs` |
+ | `Matcher.kt`: the whole song-matching method (queries, title/artist/length scoring, "sure" vs "to check") and its test cases | `src/transfer/mod.rs` |
+ | `Importer.kt`: the idea of reading another service's playlist and matching it song by song | `src/transfer/` |
++| `Links.kt`: which pasted links mean what (YouTube, Spotify, Apple Music, Shazam, TikTok), how each service's page is read, and when an album link matches | `src/link.rs`, `src/elsewhere.rs` |
++| `Cookies.kt`: reading a Cookie header pasted from DevTools; the stricter "has a SAPISID" rule and the clearer first-page errors in `Session.kt` / `YtmApi.kt` | `src/ui/account.rs`, `src/webmusic.rs`, `src/ytmapi.rs` |
++| `LyricsProviders.kt`: Aeri's lyrics proxy, its provider stream and which provider is preferred; TTML and QRC lyric formats (line level) | `src/lyrics.rs`, `lyrics-server/` |
++| `PlaylistExport.kt`: the CSV / JSON a playlist is exported as, and the formula guard | `src/playlist_export.rs` |
++| `Parsers.kt`: Speed dial in YouTube Music's grid form, "load more" tokens from a list of commands, search suggestions | `src/ytm.rs` |
+ | `Downloads.kt`, `Streams.kt` (`resolveDownload`): ranged downloads of a stream, preferring AAC | `src/downloads.rs`, `src/innertube.rs` |
+ 
+ The unit tests reuse ytm-rs's own test vectors for HLS playlists and dubbed audio.
+diff --git a/android/README.md b/android/README.md
+index 44c460d..46fa610 100644
+--- a/android/README.md
++++ b/android/README.md
+@@ -6,7 +6,7 @@ An unofficial, open-source **YouTube Music player for Android**, ported from
+ Native Kotlin + Jetpack Compose, with Media3 for playback. Built for **Android 16 (API 36)**
+ and follows Android 15's rules (foreground-service types, edge-to-edge). Runs on Android 8.0+.
+ 
+-## What works (v0.2)
++## What works (v0.3)
+ 
+ - Home feed, search (songs, albums, artists, playlists, videos), album / playlist / artist pages
+ - Background playback with a media notification, lock-screen and Bluetooth controls; a song's radio
+@@ -17,10 +17,26 @@ and follows Android 15's rules (foreground-service types, edge-to-edge). Runs on
+ - **Import playlists from other apps**: a public Spotify link, a CSV export (Exportify, TuneMyMusic
+   and similar), a text file or a pasted "Artist - Title" list. Each song is matched on YouTube Music
+   with ytm-rs's matching rules, and you review the matches before the playlist is created
++- **Paste a link** into search: YouTube and YouTube Music songs, albums, artists and playlists, and
++  songs and albums from Spotify, Apple Music, Shazam and TikTok (found on YouTube Music by title,
++  artists and length). A Spotify playlist link opens the import
++- **Search suggestions** as you type
++- **Better lyrics**: Aeri's lyrics service (several providers) with LRCLib as the fallback
++- **Sign in by pasting cookies** if Google won't sign you in inside the app
++- **Export a playlist** as CSV or JSON, with its total play time in the header
++- **Sleep timer** (15 to 60 minutes, or at the end of the song) and **Song info** (codec, bitrate) in the
++  player's menu
++- **Speed dial** on Home in YouTube Music's newer layout; artist folders for downloaded albums
+ - **Downloads into a folder you choose** (Android's folder picker): single songs, whole albums,
+   playlists or liked songs, with a progress notification. Downloaded songs play from the file,
+   with no data use
+ 
++## From the desktop app, not here
++
++Aeri's other new desktop features aren't ported: themes, the mini player and tray, keyboard shortcuts,
++Listen together / Jam, Sing mode, word-by-word lyrics and translations, extra audio sources and
++FLAC, MP3 conversion, crossfade, history and stats. Some don't fit a phone; the rest are candidates.
++
+ ## What isn't there yet
+ 
+ Downloads have no embedded tags or cover art yet (files are named "Artist - Title.m4a"), there is
+@@ -105,7 +121,7 @@ breaks, check what upstream changed and update them together. Parsing lives in `
+ 
+ ## Status and honesty
+ 
+-The `core` package is compiled and tested (47 tests, including ytm-rs's own test cases for the
++The `core` package is compiled and tested (74 tests, including ytm-rs's own test cases for the
+ song matcher, HLS and dubbed audio) but has **not been run against live YouTube or Spotify
+ responses**. The Android layer (Compose screens, services, the sign-in WebView, the folder picker)
+ is written against the documented APIs and only gets its real test on your device and in CI.
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 6c7a3bc..3a82ede 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -18,8 +18,8 @@ android {
+         // Want Android 15+ only? Set minSdk = 35.
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 1
+-        versionName = "0.1.0"
++        versionCode = 3
++        versionName = "0.3.0"
+     }
+ 
+     // Release builds are signed with your own key when these environment variables are set
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/AppViewModel.kt b/android/app/src/main/java/io/github/ytmrs/android/AppViewModel.kt
+index 8c4a8b7..67c0fe8 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/AppViewModel.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/AppViewModel.kt
+@@ -17,6 +17,11 @@ import io.github.ytmrs.android.core.CardKind
+ import io.github.ytmrs.android.core.CollectionPage
+ import io.github.ytmrs.android.core.Entry
+ import io.github.ytmrs.android.core.ImportedList
++import io.github.ytmrs.android.core.Cookies
++import io.github.ytmrs.android.core.Link
++import io.github.ytmrs.android.core.LinkTarget
++import io.github.ytmrs.android.core.Links
++import io.github.ytmrs.android.core.PlaylistExport
+ import io.github.ytmrs.android.core.Importer
+ import io.github.ytmrs.android.core.Lyrics
+ import io.github.ytmrs.android.core.Match
+@@ -182,6 +187,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         }
+     }
+ 
++    /** Sign in with the Cookie header of a browser that is signed in to music.youtube.com. */
++    fun signInWithPastedCookies(text: String) {
++        val cookie = Cookies.normalizeHeader(text)
++        if (cookie.isEmpty()) {
++            notice = "Paste the Cookie header first"
++            return
++        }
++        onSignInCookies(cookie)
++    }
++
+     fun signOut() {
+         container.signOut()
+         notice = "Signed out"
+@@ -273,6 +288,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+     private var searchToken: String? = null
+     private var searchJob: Job? = null
+ 
++    /** Typed-ahead suggestions for what's in the search box. */
++    var suggestions by mutableStateOf<List<String>>(emptyList())
++        private set
++    private var suggestJob: Job? = null
++
++    /** The search box changed. A pasted link opens at once; anything else asks for suggestions. */
++    fun onQueryChanged(text: String) {
++        val grew = text.length - query.length
++        query = text
++        suggestJob?.cancel()
++        if (text.isBlank()) {
++            suggestions = emptyList()
++            return
++        }
++        if (grew > 8) Links.parse(text)?.let {
++            openLink(it)
++            return
++        }
++        suggestJob = viewModelScope.launch {
++            delay(250)
++            io { api.suggestions(text.trim()) }.onSuccess { if (query == text) suggestions = it }
++        }
++    }
++
++    fun pickSuggestion(text: String) {
++        query = text
++        suggestions = emptyList()
++        runSearch()
++    }
++
+     fun selectFilter(f: SearchFilter) {
+         filter = f
+         if (query.isNotBlank()) runSearch()
+@@ -281,6 +326,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+     fun runSearch() {
+         val q = query.trim()
+         if (q.isEmpty()) return
++        suggestions = emptyList()
++        suggestJob?.cancel()
++        Links.parse(q)?.let {
++            openLink(it)
++            return
++        }
+         val f = filter
+         search = UiState.Loading
+         searchToken = null
+@@ -313,6 +364,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         }
+     }
+ 
++    // --------------------------------------------------------------------- links
++
++    /** Opens what a pasted link names: a song starts playing, a page opens, another service's song is found. */
++    fun openLink(link: Link) {
++        when (link) {
++            is Link.Song -> viewModelScope.launch {
++                notice = "Opening the song…"
++                io { api.radio(link.id) }
++                    .onSuccess { radio ->
++                        if (radio.isEmpty()) {
++                            notice = "Couldn't open that song"
++                        } else {
++                            player.play(radio)
++                            link.startSec?.let { player.seekTo(it * 1000L) }
++                        }
++                    }
++                    .onFailure { notice = describe(it) }
++            }
++            is Link.Page -> if (link.kind == CardKind.ARTIST) openArtist(link.id, "Artist") else openCollection(link.id, "Album")
++            is Link.Playlist -> openCollection(link.id, "Playlist")
++            is Link.SpotifyPlaylist -> {
++                importReset()
++                page = Page.IMPORT
++                importFromSpotifyId(link.id)
++            }
++            is Link.Elsewhere -> viewModelScope.launch {
++                notice = "Looking for it on YouTube Music…"
++                io { container.links.resolve(link.item) }
++                    .onSuccess { target ->
++                        when (target) {
++                            is LinkTarget.PlayTrack -> playSong(target.track)
++                            is LinkTarget.OpenCard -> openCard(target.card)
++                            is LinkTarget.Search -> {
++                                tab = Tab.SEARCH
++                                stack.clear()
++                                page = null
++                                query = target.query
++                                runSearch()
++                                notice = "Not sure which one it is. Here's a search for it."
++                            }
++                            is LinkTarget.ImportSpotify -> {
++                                importReset()
++                                page = Page.IMPORT
++                                importFromSpotifyId(target.id)
++                            }
++                            null -> notice = "That link doesn't name a song"
++                        }
++                    }
++                    .onFailure { notice = "Couldn't read that link: ${describe(it)}" }
++            }
++        }
++    }
++
+     // ------------------------------------------------------------------- library
+ 
+     var librarySection by mutableStateOf(LibrarySection.PLAYLISTS)
+@@ -504,6 +608,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+             transfer.error = "That doesn't look like a Spotify playlist link."
+             return
+         }
++        importFromSpotifyId(id)
++    }
++
++    fun importFromSpotifyId(id: String) {
+         transfer.error = null
+         transfer.phase = ImportPhase.READING
+         importJob = viewModelScope.launch {
+@@ -622,8 +730,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         perListFolders = on
+     }
+ 
+-    /** Downloads [tracks]; [folder] names the album/playlist they belong to (null for a single song). */
+-    fun download(tracks: List<Track>, folder: String? = null) {
++    var artistFolders by mutableStateOf(settings.artistFolders)
++        private set
++
++    fun updateArtistFolders(on: Boolean) {
++        settings.artistFolders = on
++        artistFolders = on
++    }
++
++    /** An album or playlist, in its own folder (and the artist's, for albums, when that is on). */
++    fun downloadCollection(page: CollectionPage) {
++        val folder = when {
++            !perListFolders -> emptyList()
++            page.isAlbum && artistFolders && !page.artist.isNullOrBlank() -> listOf(page.artist, page.title)
++            else -> listOf(page.title)
++        }
++        download(page.tracks, folder)
++    }
++
++    /** A list of songs (liked songs, say) in a folder named [name] when folders per list are on. */
++    fun downloadList(tracks: List<Track>, name: String) =
++        download(tracks, if (perListFolders) listOf(name) else emptyList())
++
++    /** Downloads [tracks] into [folder] (folders inside the chosen one, outermost first). */
++    fun download(tracks: List<Track>, folder: List<String> = emptyList()) {
+         if (tracks.isEmpty()) return
+         if (!downloads.hasFolder()) {
+             notice = "Choose where to save downloads first"
+@@ -650,6 +780,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         player.play(downloaded.map { it.toTrack() }, index)
+     }
+ 
++    // ------------------------------------------------------------------- export
++
++    /** Writes the playlist's songs as CSV or JSON to the file the person chose. */
++    fun exportPlaylist(page: CollectionPage, asJson: Boolean, uri: Uri) {
++        viewModelScope.launch {
++            io {
++                val text = if (asJson) PlaylistExport.json(page) else PlaylistExport.csv(page.tracks)
++                getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
++                    ?: throw ApiException("Couldn't write to that file")
++            }
++                .onSuccess { notice = "Saved ${songs(page.tracks.size)}" }
++                .onFailure { notice = describe(it) }
++        }
++    }
++
+     // ------------------------------------------------------------------- playback
+ 
+     fun playCollection(tracks: List<Track>, index: Int) {
+@@ -689,12 +834,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
+         private set
+ 
+     /** Looks lyrics up once the song's length is known (it picks the matching version). */
+-    fun loadLyrics(mediaId: String, title: String, artist: String, durationMs: Long) {
++    fun loadLyrics(mediaId: String, title: String, artist: String, album: String?, durationMs: Long) {
+         if (durationMs <= 0 || lyricsMediaId == mediaId) return
+         lyricsMediaId = mediaId
+         lyrics = UiState.Loading
+         viewModelScope.launch {
+-            io { container.lyrics.find(title, artist, (durationMs / 1000).toInt()) }
++            io { container.lyricsService.find(mediaId, title, artist, album, (durationMs / 1000).toInt()) }
+                 .onSuccess { if (lyricsMediaId == mediaId) lyrics = UiState.Ready(it) }
+                 .onFailure { if (lyricsMediaId == mediaId) lyrics = UiState.Error(describe(it)) }
+         }
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/OkHttpAdapter.kt b/android/app/src/main/java/io/github/ytmrs/android/OkHttpAdapter.kt
+index cc46cc6..ce8dece 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/OkHttpAdapter.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/OkHttpAdapter.kt
+@@ -3,6 +3,7 @@ package io.github.ytmrs.android
+ import io.github.ytmrs.android.core.Http
+ import io.github.ytmrs.android.core.HttpBytes
+ import io.github.ytmrs.android.core.HttpResult
++import okhttp3.FormBody
+ import okhttp3.MediaType.Companion.toMediaType
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -26,6 +27,12 @@ class OkHttpAdapter(private val client: OkHttpClient) : Http {
+         return execute(req, timeoutMs)
+     }
+ 
++    override fun postForm(url: String, headers: Map<String, String>, form: Map<String, String>, timeoutMs: Long): HttpResult {
++        val body = FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build()
++        val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.post(body).build()
++        return execute(req, timeoutMs)
++    }
++
+     override fun getBytes(url: String, headers: Map<String, String>, timeoutMs: Long): HttpBytes {
+         val req = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+         val c = client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+@@ -37,7 +44,7 @@ class OkHttpAdapter(private val client: OkHttpClient) : Http {
+     private fun execute(req: Request, timeoutMs: Long): HttpResult {
+         val c = client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+         c.newCall(req).execute().use { r ->
+-            return HttpResult(r.code, r.body?.string().orEmpty(), r.headers.toMultimap())
++            return HttpResult(r.code, r.body?.string().orEmpty(), r.headers.toMultimap(), r.request.url.toString())
+         }
+     }
+ }
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/YtmApplication.kt b/android/app/src/main/java/io/github/ytmrs/android/YtmApplication.kt
+index da0f00c..7b4ebac 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/YtmApplication.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/YtmApplication.kt
+@@ -2,7 +2,10 @@ package io.github.ytmrs.android
+ 
+ import android.app.Application
+ import android.content.Context
++import io.github.ytmrs.android.core.ElsewhereReader
+ import io.github.ytmrs.android.core.Http
++import io.github.ytmrs.android.core.LinkResolver
++import io.github.ytmrs.android.core.LyricsService
+ import io.github.ytmrs.android.core.LrcLib
+ import io.github.ytmrs.android.core.Session
+ import io.github.ytmrs.android.core.StreamResolver
+@@ -30,7 +33,12 @@ class AppContainer(context: Context) {
+     val downloads = DownloadManager(context, streams, http, settings)
+ 
+     // LRCLib asks clients to say who they are. Point this at your own fork if you publish one.
+-    val lyrics = LrcLib(http, "ytm-android/${BuildConfig.VERSION_NAME} ($PROJECT_URL)")
++    private val userAgent = "ytm-android/${BuildConfig.VERSION_NAME} ($PROJECT_URL)"
++    val lyrics = LrcLib(http, userAgent)
++    val lyricsService = LyricsService(http, lyrics, userAgent)
++
++    /** Opens pasted links to songs and albums on other services. */
++    val links = LinkResolver(api, ElsewhereReader(http))
+ 
+     private val _signedIn = MutableStateFlow(false)
+     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Cookies.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Cookies.kt
+new file mode 100644
+index 0000000..95f141d
+--- /dev/null
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Cookies.kt
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Reading a Cookie header pasted from browser DevTools. Follows `normalize_cookie_header`
++// in ytm-rs (src/ui/account.rs) by grapedjuice (now Aeri): https://github.com/grapedjuice/ytm-rs  (GPL-3.0).
++
++package io.github.ytmrs.android.core
++
++object Cookies {
++    /**
++     * The Cookie header as pasted, without an optional `Cookie:` prefix or outer quotes. Cookies
++     * hold no spaces, and a one-line paste box turns line breaks into spaces, so a header copied
++     * over several lines is put back together at each space: with "; " where a new cookie
++     * (`name=...`) starts, and as it is where it broke inside one.
++     */
++    fun normalizeHeader(raw: String): String {
++        var header = unquote(raw.trim())
++        val colon = header.indexOf(':')
++        if (colon >= 0 && header.substring(0, colon).trim().equals("cookie", ignoreCase = true)) {
++            header = unquote(header.substring(colon + 1).trim())
++        }
++        val out = StringBuilder()
++        for (part in header.split(Regex("\\s+")).filter { it.isNotEmpty() }) {
++            val eq = part.indexOf('=')
++            val newCookie = eq > 0 && part.substring(0, eq).all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') || it in "_-." }
++            if (newCookie && out.isNotEmpty() && !out.endsWith(";")) out.append(';')
++            if (out.endsWith(";")) out.append(' ')
++            out.append(part)
++        }
++        return out.toString()
++    }
++
++    private fun unquote(s: String): String =
++        if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s.substring(1, s.length - 1).trim() else s
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Http.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Http.kt
+index b676894..8802015 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/Http.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Http.kt
+@@ -5,6 +5,10 @@ interface Http {
+     fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 15_000): HttpResult
+     fun postJson(url: String, headers: Map<String, String>, body: String, timeoutMs: Long = 15_000): HttpResult
+ 
++    /** A form (`application/x-www-form-urlencoded`) POST. */
++    fun postForm(url: String, headers: Map<String, String>, form: Map<String, String>, timeoutMs: Long = 20_000): HttpResult =
++        throw UnsupportedOperationException("postForm")
++
+     /** A GET whose body is bytes, for downloads. */
+     fun getBytes(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): HttpBytes =
+         throw UnsupportedOperationException("getBytes")
+@@ -14,7 +18,13 @@ class HttpBytes(val code: Int, val bytes: ByteArray, val headers: Map<String, Li
+     val ok: Boolean get() = code in 200..299
+ }
+ 
+-class HttpResult(val code: Int, val body: String, val headers: Map<String, List<String>>) {
++class HttpResult(
++    val code: Int,
++    val body: String,
++    val headers: Map<String, List<String>>,
++    /** Where the answer came from, after redirects (empty when the client doesn't say). */
++    val url: String = "",
++) {
+     val ok: Boolean get() = code in 200..299
+ }
+ 
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Importer.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Importer.kt
+index 3b56167..ade36e3 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/Importer.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Importer.kt
+@@ -56,7 +56,7 @@ object Importer {
+ 
+     private val TITLE_HEADERS = listOf("track name", "track title", "song name", "song title", "track", "title", "song", "name")
+     private val ARTIST_HEADERS = listOf("artist name(s)", "artist names", "artist name", "artists", "artist", "album artist name(s)")
+-    private val DURATION_HEADERS = listOf("duration (ms)", "duration_ms", "duration ms", "duration", "length", "time")
++    private val DURATION_HEADERS = listOf("duration (ms)", "duration_ms", "duration ms", "durationseconds", "duration (s)", "duration_seconds", "duration", "length", "time")
+ 
+     private fun column(header: List<String>, names: List<String>): Int {
+         for (n in names) {
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Links.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Links.kt
+new file mode 100644
+index 0000000..323a12b
+--- /dev/null
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Links.kt
+@@ -0,0 +1,410 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Links pasted into the app: YouTube Music and YouTube, and songs and albums on Spotify, Apple
++// Music, Shazam and TikTok (found on YouTube Music by their title, artists and length).
++// Follows ytm-rs (src/link.rs, src/elsewhere.rs) by grapedjuice (now Aeri):
++// https://github.com/grapedjuice/ytm-rs  (GPL-3.0).
++
++package io.github.ytmrs.android.core
++
++import org.json.JSONException
++import org.json.JSONObject
++import java.io.IOException
++import java.net.URI
++
++/** A song or album on another music service. */
++sealed interface ElsewhereItem {
++    data class SpotifyTrack(val id: String) : ElsewhereItem
++    data class SpotifyAlbum(val id: String) : ElsewhereItem
++    /** [country]: the store the link is from, as ids can differ between them. */
++    data class AppleSong(val id: String, val country: String) : ElsewhereItem
++    data class AppleAlbum(val id: String, val country: String) : ElsewhereItem
++    data class Shazam(val id: String) : ElsewhereItem
++    data class TikTokVideo(val user: String, val id: String) : ElsewhereItem
++    /** A TikTok sound, by the name in its link: its page doesn't say more without a browser. */
++    data class TikTokSound(val name: String) : ElsewhereItem
++    /** A short link, which only says what it stands for when it's asked. */
++    data class Short(val url: String) : ElsewhereItem
++}
++
++sealed interface Link {
++    /** A song or video, perhaps as one of a playlist's; [startSec]: where it starts. */
++    data class Song(val id: String, val list: String?, val startSec: Int?) : Link
++    /** An album or artist page, by browse id. */
++    data class Page(val kind: CardKind, val id: String) : Link
++    data class Playlist(val id: String) : Link
++    data class Elsewhere(val item: ElsewhereItem) : Link
++    /** A Spotify playlist's id, for the import. */
++    data class SpotifyPlaylist(val id: String) : Link
++}
++
++object Links {
++    /** The first link in [text]. */
++    fun parse(text: String): Link? = text.split(Regex("\\s+")).firstNotNullOfOrNull { parseOne(it) }
++
++    private fun isId(s: String) = s.isNotEmpty() && s.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') || it == '-' || it == '_' }
++
++    private fun parseOne(word0: String): Link? {
++        val word = word0.trim('<', '>', '(', ')', '"', '\'', ',', '.', '!', ';')
++        val afterScheme = if (word.contains("://")) {
++            val scheme = word.substringBefore("://")
++            if (!scheme.equals("https", true) && !scheme.equals("http", true)) return null
++            word.substringAfter("://")
++        } else word
++        val rest = afterScheme.substringBefore('#')
++        val address = rest.substringBefore('?')
++        val query = if (rest.contains('?')) rest.substringAfter('?') else ""
++        val slash = address.indexOf('/')
++        if (slash < 0) return null
++        val rawHost = address.substring(0, slash).lowercase()
++        val host = when {
++            rawHost.startsWith("www.") -> rawHost.removePrefix("www.")
++            rawHost.startsWith("m.") -> rawHost.removePrefix("m.")
++            else -> rawHost
++        }
++        val path = address.substring(slash + 1)
++        parseElsewhere(host, path, query)?.let { return it }
++
++        val parts = path.split('/')
++        val first = parts.getOrNull(0).orEmpty()
++        val second = parts.getOrNull(1).orEmpty()
++        fun param(name: String): String? = query.split('&').firstNotNullOfOrNull { p ->
++            if (p.startsWith("$name=")) p.substring(name.length + 1) else null
++        }
++        val list = param("list")?.takeIf { isId(it) }
++        val start = param("t")?.let { seconds(it) }
++        val youtube = host == "youtube.com" || host == "music.youtube.com"
++        return when {
++            host == "youtu.be" -> song(first, list, start)
++            youtube && first == "watch" && param("v") != null -> song(param("v")!!, list, start)
++            youtube && (first == "watch" || first == "playlist") -> list?.let { playlist(it) }
++            youtube && (first == "shorts" || first == "live" || first == "embed") -> song(second, null, start)
++            youtube && (first == "browse" || first == "channel") -> page(second)
++            else -> null
++        }
++    }
++
++    private fun page(id: String): Link? = when {
++        !isId(id) -> null
++        id.startsWith("MPRE") -> Link.Page(CardKind.ALBUM, id)
++        id.startsWith("UC") -> Link.Page(CardKind.ARTIST, id)
++        id.startsWith("VL") -> Link.Playlist(id.removePrefix("VL"))
++        else -> null
++    }
++
++    private fun playlist(id: String): Link = Link.Playlist(id.removePrefix("VL"))
++
++    /** A link's start time as YouTube writes it: `90`, `90s`, `1m30s`, `1h2m3s`. */
++    fun seconds(t: String): Int? {
++        var rest = t
++        var total = 0L
++        for ((unit, scale) in listOf('h' to 3600L, 'm' to 60L, 's' to 1L)) {
++            val i = rest.indexOf(unit)
++            if (i >= 0) {
++                total += (rest.substring(0, i).toLongOrNull() ?: return null) * scale
++                rest = rest.substring(i + 1)
++            }
++        }
++        if (rest.isNotEmpty()) total += rest.toLongOrNull() ?: return null
++        return if (total > 0 && total <= Int.MAX_VALUE) total.toInt() else null
++    }
++
++    private fun song(id: String, list: String?, start: Int?): Link? {
++        // Radios and mixes (other RD lists) and Liked Music are whoever's copied the link.
++        val keep = list?.takeIf { l -> listOf("PL", "OLAK5uy_", "RDCLAK5uy_").any { l.startsWith(it) } }
++        return if (id.length == 11 && isId(id)) Link.Song(id, keep, start) else null
++    }
++
++    // ---------------------------------------------------------------- other services
++
++    private fun digits(s: String) = s.isNotEmpty() && s.length <= 20 && s.all { it in '0'..'9' }
++    private fun spotifyId(s: String) = s.length == 22 && s.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') }
++    private fun shortCode(s: String) = s.length in 4..32 && s.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') }
++    private fun handle(s: String) = s.length in 1..40 && s.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') || it == '_' || it == '.' }
++
++    private fun parseElsewhere(host: String, path: String, query: String): Link? {
++        val parts = path.split('/').filter { it.isNotEmpty() }
++        fun param(name: String): String? = query.split('&').firstNotNullOfOrNull { p ->
++            if (p.startsWith("$name=")) p.substring(name.length + 1) else null
++        }
++        val item: ElsewhereItem = when (host) {
++            "open.spotify.com" -> {
++                val p = parts.filter { !it.startsWith("intl-") && it != "embed" }
++                when {
++                    p.size == 2 && p[0] == "track" && spotifyId(p[1]) -> ElsewhereItem.SpotifyTrack(p[1])
++                    p.size == 2 && p[0] == "album" && spotifyId(p[1]) -> ElsewhereItem.SpotifyAlbum(p[1])
++                    p.size == 2 && p[0] == "playlist" && spotifyId(p[1]) -> return Link.SpotifyPlaylist(p[1])
++                    else -> return null
++                }
++            }
++            "spotify.link" -> if (parts.size == 1 && shortCode(parts[0])) ElsewhereItem.Short("https://spotify.link/${parts[0]}") else return null
++            "music.apple.com", "geo.music.apple.com" -> {
++                val hasCountry = parts.isNotEmpty() && parts[0].length == 2 && parts[0].all { it.isLetter() }
++                val country = if (hasCountry) parts[0].lowercase() else "us"
++                val rest = if (hasCountry) parts.drop(1) else parts
++                val id = rest.lastOrNull()?.takeIf { digits(it) && rest.size <= 3 } ?: return null
++                when (rest.first()) {
++                    "song" -> ElsewhereItem.AppleSong(id, country)
++                    "album" -> {
++                        val song = param("i")?.takeIf { digits(it) }
++                        if (song != null) ElsewhereItem.AppleSong(song, country) else ElsewhereItem.AppleAlbum(id, country)
++                    }
++                    else -> return null
++                }
++            }
++            "shazam.com" -> {
++                // Perhaps after a language: /de-de/song/<id>/<name>.
++                val first = parts.firstOrNull().orEmpty()
++                val rest = if (parts.isNotEmpty() && first != "song" && first != "track" && first.length <= 5 &&
++                    first.all { it.isLetter() || it == '-' }) parts.drop(1) else parts
++                if (rest.size >= 2 && (rest[0] == "song" || rest[0] == "track") && digits(rest[1])) ElsewhereItem.Shazam(rest[1]) else return null
++            }
++            "tiktok.com" -> when {
++                parts.size == 3 && parts[0].startsWith("@") && handle(parts[0].drop(1)) && parts[1] == "video" && digits(parts[2]) ->
++                    ElsewhereItem.TikTokVideo(parts[0].drop(1), parts[2])
++                parts.size == 2 && parts[0] == "music" -> ElsewhereItem.TikTokSound(soundName(parts[1]) ?: return null)
++                parts.size == 2 && parts[0] == "t" && shortCode(parts[1]) -> ElsewhereItem.Short("https://www.tiktok.com/t/${parts[1]}/")
++                else -> return null
++            }
++            "vm.tiktok.com", "vt.tiktok.com" ->
++                if (parts.size == 1 && shortCode(parts[0])) ElsewhereItem.Short("https://$host/${parts[0]}/") else return null
++            else -> return null
++        }
++        return Link.Elsewhere(item)
++    }
++
++    /** A TikTok sound's name from its link's `Never-Gonna-Give-You-Up-6705100960446122754`. */
++    private fun soundName(slug: String): String? {
++        val dash = slug.lastIndexOf('-')
++        if (dash < 0 || !digits(slug.substring(dash + 1))) return null
++        val raw = slug.substring(0, dash)
++        val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (e: IllegalArgumentException) { raw }
++        val name = decoded.replace('-', ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
++        return name.ifEmpty { null }
++    }
++}
++
++/** What a link to another service was found to stand for. */
++sealed interface Found {
++    data class Song(val track: SourceTrack) : Found
++    data class Album(val title: String, val artist: String) : Found
++    /** Only a name to search for. */
++    data class Search(val query: String) : Found
++    data class Playlist(val spotifyId: String) : Found
++    /** A TikTok's own sound, which no service knows as a song. */
++    data object NotASong : Found
++}
++
++/** Reads other services' public pages for the song or album a link names. */
++class ElsewhereReader(private val http: Http) {
++    private companion object {
++        val HOSTS = setOf("open.spotify.com", "spotify.link", "itunes.apple.com", "amp.shazam.com",
++            "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
++        // TikTok answers a browser with the video's details, and a client it doesn't know without.
++        const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
++        const val MAX_CHARS = 4 shl 20
++    }
++
++    private fun allowed(url: String): Boolean = try {
++        val u = URI(url)
++        u.scheme == "https" && u.port == -1 && u.userInfo == null && u.host in HOSTS
++    } catch (e: Exception) {
++        false
++    }
++
++    private data class Page(val url: String, val body: String)
++
++    /** The page at [url] (only these services' own addresses), and where it ended up. */
++    private fun get(url: String): Page {
++        if (!allowed(url)) throw IOException("not a music service's address")
++        val res = http.get(url, mapOf("User-Agent" to UA, "Accept-Language" to "en-US,en;q=0.9"), 10_000)
++        if (!res.ok) throw ApiException("The page answered HTTP ${res.code}", res.code)
++        val at = res.url.ifEmpty { url }
++        if (!allowed(at)) throw IOException("redirected away from the music service")
++        if (res.body.length > MAX_CHARS) throw IOException("the page is too big")
++        return Page(at, res.body)
++    }
++
++    fun read(item: ElsewhereItem): Found {
++        var page: Page? = null
++        val real: ElsewhereItem = if (item is ElsewhereItem.Short) {
++            val p = get(item.url)
++            page = p
++            when (val l = Links.parse(p.url)) {
++                is Link.Elsewhere -> if (l.item !is ElsewhereItem.Short) l.item else throw IOException("the short link led nowhere known")
++                is Link.SpotifyPlaylist -> return Found.Playlist(l.id)
++                else -> throw IOException("the short link led nowhere known")
++            }
++        } else item
++        return when (real) {
++            is ElsewhereItem.SpotifyTrack -> Found.Song(spotifySong(real.id))
++            is ElsewhereItem.SpotifyAlbum -> {
++                val e = spotifyEntity(get("https://open.spotify.com/embed/album/${real.id}").body)
++                spotifyAlbum(e) ?: throw IOException("no album in Spotify's page")
++            }
++            is ElsewhereItem.AppleSong -> apple(appleLookup(real.id, real.country)) ?: throw IOException("Apple has no such song or album")
++            is ElsewhereItem.AppleAlbum -> apple(appleLookup(real.id, real.country)) ?: throw IOException("Apple has no such song or album")
++            is ElsewhereItem.Shazam -> {
++                val v = JSONObject(get("https://amp.shazam.com/discovery/v5/en/US/web/-/track/${real.id}").body)
++                // Apple's details have the length, which makes the match surer.
++                val adam = v.optString("trackadamid", "").takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
++                val fromApple = adam?.let { try { apple(appleLookup(it, "us")) } catch (e: Exception) { null } }
++                if (fromApple is Found.Song) fromApple
++                else Found.Song(shazamSong(v) ?: throw IOException("no song in Shazam's answer"))
++            }
++            is ElsewhereItem.TikTokVideo -> {
++                val html = (page ?: get("https://www.tiktok.com/@${real.user}/video/${real.id}")).body
++                when (val m = tiktokMusic(html) ?: throw IOException("no sound in TikTok's page")) {
++                    is TikTokMusic.Apple -> apple(appleLookup(m.id, "us")) ?: throw IOException("Apple has no such song")
++                    is TikTokMusic.Spotify -> Found.Song(spotifySong(m.id))
++                    is TikTokMusic.Own -> Found.NotASong
++                    is TikTokMusic.Track -> Found.Song(m.track)
++                }
++            }
++            is ElsewhereItem.TikTokSound -> if (isOwnSound(real.name)) Found.NotASong else Found.Search(real.name)
++            is ElsewhereItem.Short -> throw IOException("expanded above")
++        }
++    }
++
++    private fun spotifySong(id: String): SourceTrack {
++        val e = spotifyEntity(get("https://open.spotify.com/embed/track/$id").body)
++        return spotifyTrack(e) ?: throw IOException("no song in Spotify's page")
++    }
++
++    private fun appleLookup(id: String, country: String): JSONObject =
++        JSONObject(get("https://itunes.apple.com/lookup?id=$id&country=$country").body)
++
++    private fun spotifyEntity(html: String): JSONObject {
++        val json = YtmApi.between(html, "<script id=\"__NEXT_DATA__\" type=\"application/json\">", "</script>")
++            ?: throw IOException("Spotify's page has no data")
++        return try {
++            JSONObject(json).obj("props", "pageProps", "state", "data", "entity") ?: throw IOException("Spotify's page has no entity")
++        } catch (e: JSONException) {
++            throw IOException("Spotify's page isn't readable")
++        }
++    }
++
++    internal fun spotifyTrack(e: JSONObject): SourceTrack? {
++        val name = (e.str("name") ?: e.str("title"))?.trim() ?: return null
++        val artists = e.objs("artists").mapNotNull { it.str("name")?.trim() }.filter { it.isNotEmpty() }
++        val duration = if (e.has("duration")) secs(e.optLong("duration")) else null
++        return song(name, artists, duration)
++    }
++
++    internal fun spotifyAlbum(e: JSONObject): Found? {
++        val title = (e.str("name") ?: e.str("title"))?.trim() ?: return null
++        val artist = e.str("subtitle")?.trim() ?: return null
++        return if (title.isNotEmpty() && artist.isNotEmpty()) Found.Album(title, artist) else null
++    }
++
++    /** The song or album in an iTunes Lookup answer. */
++    internal fun apple(v: JSONObject): Found? {
++        val r = v.objs("results").firstOrNull() ?: return null
++        val artist = r.str("artistName")?.trim() ?: return null
++        return when (r.str("wrapperType")) {
++            "track" -> {
++                val d = if (r.has("trackTimeMillis")) secs(r.optLong("trackTimeMillis")) else null
++                song(r.str("trackName") ?: return null, listOf(artist), d)?.let { Found.Song(it) }
++            }
++            "collection" -> {
++                val title = r.str("collectionName")?.trim() ?: return null
++                if (title.isNotEmpty() && artist.isNotEmpty()) Found.Album(title, artist) else null
++            }
++            else -> null
++        }
++    }
++
++    private fun secs(ms: Long): Int = ((ms + 500) / 1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
++
++    internal fun shazamSong(v: JSONObject): SourceTrack? {
++        val title = v.str("title") ?: return null
++        val subtitle = v.str("subtitle") ?: return null
++        return song(title, listOf(subtitle), null)
++    }
++
++    internal sealed interface TikTokMusic {
++        data class Apple(val id: String) : TikTokMusic
++        data class Spotify(val id: String) : TikTokMusic
++        data class Track(val track: SourceTrack) : TikTokMusic
++        data object Own : TikTokMusic
++    }
++
++    /** The sound a TikTok video's page names. */
++    internal fun tiktokMusic(html: String): TikTokMusic? {
++        val json = YtmApi.between(html, "<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\" type=\"application/json\">", "</script>") ?: return null
++        val v = try { JSONObject(json) } catch (e: JSONException) { return null }
++        val music = v.obj("__DEFAULT_SCOPE__", "webapp.video-detail", "itemInfo", "itemStruct", "music") ?: return null
++        var spotify: String? = null
++        for (i in music.objs("tt2dsp", "tt_to_dsp_song_infos")) {
++            val id = i.str("SongId") ?: continue
++            if (digits(id)) return TikTokMusic.Apple(id)
++            if (spotifyId(id) && spotify == null) spotify = id
++        }
++        spotify?.let { return TikTokMusic.Spotify(it) }
++        val title = music.str("title") ?: return null
++        if (music.optBoolean("original", false) || isOwnSound(title)) return TikTokMusic.Own
++        val duration = if (music.has("duration")) music.optInt("duration") else null
++        return song(title, listOf(music.str("authorName") ?: return null), duration)?.let { TikTokMusic.Track(it) }
++    }
++
++    private fun digits(s: String) = s.isNotEmpty() && s.length <= 20 && s.all { it in '0'..'9' }
++    private fun spotifyId(s: String) = s.length == 22 && s.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') }
++
++    internal fun isOwnSound(name: String): Boolean {
++        val n = name.trim().lowercase()
++        return n.startsWith("original sound") || n.startsWith("son original") || n.startsWith("sonido original")
++    }
++
++    private fun song(name: String, artists: List<String>, duration: Int?): SourceTrack? {
++        val n = name.trim()
++        val a = artists.filter { it.isNotBlank() }
++        return if (n.isNotEmpty() && a.isNotEmpty()) SourceTrack(n, a, duration) else null
++    }
++}
++
++/** What a pasted link opens in the app. */
++sealed interface LinkTarget {
++    data class PlayTrack(val track: Track) : LinkTarget
++    data class OpenCard(val card: Card) : LinkTarget
++    data class Search(val query: String) : LinkTarget
++    data class ImportSpotify(val id: String) : LinkTarget
++}
++
++/** Finds on YouTube Music what a link to another service names. */
++class LinkResolver(private val api: YtmApi, private val reader: ElsewhereReader) {
++
++    /** The song or album when one surely is it, else a search for it; null when the link names no song. */
++    fun resolve(item: ElsewhereItem): LinkTarget? = when (val found = reader.read(item)) {
++        is Found.Song -> {
++            val m = Matcher.find({ q -> api.search(q, SearchFilter.SONGS).entries.filterIsInstance<Track>() }, found.track)
++            if (m != null && m.sure) LinkTarget.PlayTrack(m.track) else LinkTarget.Search(Matcher.queries(found.track)[0])
++        }
++        is Found.Album -> {
++            val q = "${found.title} ${found.artist}"
++            val cards = api.search(q, SearchFilter.ALBUMS).entries.filterIsInstance<Card>()
++            val hit = cards.firstOrNull { sameAlbum(it.title, it.subtitle, found.title, found.artist) }
++            if (hit != null) LinkTarget.OpenCard(hit) else LinkTarget.Search(q)
++        }
++        is Found.Search -> LinkTarget.Search(found.query)
++        is Found.Playlist -> LinkTarget.ImportSpotify(found.spotifyId)
++        is Found.NotASong -> null
++    }
++
++    companion object {
++        /**
++         * An album result with the title, credited to the artist. Another edition, or a credit that
++         * only has the artist's name in it ("Rick Astley Tribute Band"), searches instead.
++         */
++        fun sameAlbum(hitTitle: String, hitSubtitle: String, title: String, artist: String): Boolean {
++            val t = Matcher.norm(title)
++            val a = Matcher.norm(artist)
++            if (t.isEmpty() || a.isEmpty() || Matcher.norm(hitTitle) != t) return false
++            // "Album • Rick Astley • 1987": the parts between the dots, one of them the credit as a
++            // whole ("Tyler, The Creator & Kali Uchis") or the artist alone in it.
++            return hitSubtitle.split('•').any { part -> Matcher.norm(part) == a || credits(part).any { Matcher.norm(it) == a } }
++        }
++
++        private fun credits(credit: String): List<String> =
++            credit.split(',', '&').flatMap { it.split(" and ") }.flatMap { it.split(" x ") }.map { it.trim() }.filter { it.isNotEmpty() }
++    }
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/LyricsProviders.kt b/android/app/src/main/java/io/github/ytmrs/android/core/LyricsProviders.kt
+new file mode 100644
+index 0000000..c7b80bb
+--- /dev/null
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/LyricsProviders.kt
+@@ -0,0 +1,280 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Lyrics from Aeri's lyrics proxy (a caching front for the Better Lyrics API, which gathers
++// several providers), read at line level, with LRCLib as the fallback. The request, the stream
++// format and which provider answers how follow ytm-rs's src/lyrics.rs and lyrics-server/ by
++// grapedjuice (now Aeri): https://github.com/grapedjuice/ytm-rs  (GPL-3.0). Word-by-word timing,
++// singers and translations, which ytm-rs also reads, are not used here.
++
++package io.github.ytmrs.android.core
++
++import org.json.JSONException
++import org.json.JSONObject
++import org.w3c.dom.Element
++import org.w3c.dom.Node
++import org.xml.sax.InputSource
++import java.io.StringReader
++import javax.xml.parsers.DocumentBuilderFactory
++
++object Ttml {
++    /** `1.5s` / `2m` / `1h` / `250ms`, or `h:m:s.fff`, as milliseconds. */
++    fun time(t0: String): Int {
++        val t = t0.trim()
++        if (t.isEmpty()) return 0
++        for ((suffix, mul) in listOf("ms" to 1.0, "h" to 3_600_000.0, "m" to 60_000.0, "s" to 1000.0)) {
++            if (t.endsWith(suffix)) {
++                val n = t.removeSuffix(suffix)
++                if (n.isNotEmpty() && n.all { it in '0'..'9' || it == '.' }) return Math.round((n.toDoubleOrNull() ?: 0.0) * mul).toInt()
++            }
++        }
++        val s = t.split(':').map { part -> part.filter { it in '0'..'9' || it == '.' }.toDoubleOrNull() ?: 0.0 }
++        val ms = when (s.size) {
++            1 -> s[0] * 1000.0
++            2 -> Math.floor(s[0]) * 60_000.0 + s[1] * 1000.0
++            3 -> Math.floor(s[0]) * 3_600_000.0 + Math.floor(s[1]) * 60_000.0 + s[2] * 1000.0
++            else -> 0.0
++        }
++        return Math.round(ms).toInt()
++    }
++
++    private fun local(e: Element) = e.nodeName.substringAfterLast(':')
++
++    /** One line per `<p>`: its start and its words (background vocals, translations and romanization left out). */
++    fun parse(text: String): List<LyricLine> {
++        val doc = try {
++            val f = DocumentBuilderFactory.newInstance()
++            // Never load external things (not every parser knows these switches).
++            try { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (e: Exception) { }
++            val b = f.newDocumentBuilder()
++            // Bad input just means no lyrics; keep the parser from printing about it.
++            b.setErrorHandler(object : org.xml.sax.ErrorHandler {
++                override fun warning(e: org.xml.sax.SAXParseException) {}
++                override fun error(e: org.xml.sax.SAXParseException) {}
++                override fun fatalError(e: org.xml.sax.SAXParseException) { throw e }
++            })
++            b.parse(InputSource(StringReader(text)))
++        } catch (e: Exception) {
++            return emptyList()
++        }
++        val out = ArrayList<LyricLine>()
++        val all = doc.getElementsByTagName("*")
++        for (i in 0 until all.length) {
++            val p = all.item(i) as? Element ?: continue
++            if (local(p) != "p") continue
++            val begin = p.getAttribute("begin").ifEmpty { firstSpanBegin(p) }
++            if (begin.isEmpty()) continue
++            val words = StringBuilder()
++            collect(p, words)
++            val line = words.toString().replace(Regex("\\s+"), " ").trim()
++            if (line.isNotEmpty()) out.add(LyricLine(time(begin).toLong(), line))
++        }
++        return out.sortedBy { it.startMs }
++    }
++
++    private fun firstSpanBegin(p: Element): String {
++        val kids = p.getElementsByTagName("*")
++        for (i in 0 until kids.length) {
++            val b = (kids.item(i) as? Element)?.getAttribute("begin").orEmpty()
++            if (b.isNotEmpty()) return b
++        }
++        return ""
++    }
++
++    private fun collect(n: Node, out: StringBuilder) {
++        var c = n.firstChild
++        while (c != null) {
++            when (c.nodeType) {
++                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> out.append(c.nodeValue)
++                Node.ELEMENT_NODE -> {
++                    val e = c as Element
++                    val role = e.getAttribute("ttm:role")
++                    if (role != "x-bg" && role != "x-translation" && role != "x-roman") {
++                        if (local(e) == "br") out.append(' ') else collect(e, out)
++                    }
++                }
++            }
++            c = c.nextSibling
++        }
++    }
++}
++
++object Qrc {
++    /** The text inside `LyricContent="..."` when the lyrics come wrapped in XML. */
++    fun content(t: String): String {
++        val i = t.indexOf("LyricContent=\"")
++        if (i < 0) return t
++        val rest = t.substring(i + 14)
++        var j = rest.indexOf('"')
++        while (j >= 0) {
++            val after = rest.substring(j + 1).trimStart()
++            val eq = after.indexOf('=')
++            if (after.startsWith("/>") || after.startsWith(">") ||
++                (eq > 0 && after.substring(0, eq).all { it in 'a'..'z' || it in 'A'..'Z' })) {
++                return rest.substring(0, j).replace("&quot;", "\"").replace("&amp;", "&")
++            }
++            j = rest.indexOf('"', j + 1)
++        }
++        return t
++    }
++
++    private class Header(val time: Int, val rest: String)
++
++    /** `[start,duration]` at the start of a line. */
++    private fun header(t: String): Header? {
++        if (!t.startsWith("[")) return null
++        val close = t.indexOf(']')
++        if (close < 0) return null
++        val nums = t.substring(1, close).split(',')
++        if (nums.size != 2) return null
++        val start = nums[0].toIntOrNull() ?: return null
++        nums[1].toIntOrNull() ?: return null
++        return Header(start, t.substring(close + 1))
++    }
++
++    /** The words of a line without their `(start,duration)` stamps. */
++    fun words(t: String): String = t.replace(Regex("\\(\\d+,\\d+\\)"), "")
++
++    private val CREDIT = Regex("^\\s*(作词|作曲|编曲|词|曲|制作人|混音|母带|Lyrics|Written by|Composer|Composed|Arranger|Producer)\\s*[:：]", RegexOption.IGNORE_CASE)
++
++    private fun flat(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
++
++    fun parse(text: String, title: String, artist: String): List<LyricLine> {
++        if (text.isEmpty()) return emptyList()
++        val out = ArrayList<LyricLine>()
++        for (raw in content(text).split('\n')) {
++            val l = raw.trim()
++            if (l.isEmpty()) continue
++            // Tag lines: [ti:...], [ar:...], [offset:...]
++            if (l.startsWith("[") && l.length > 2 && l.substring(1).takeWhile { it != ':' && it != ']' }.let { it.isNotEmpty() && it.all { c -> c.isLetter() } } && l.contains(':')) continue
++            val h = header(l) ?: continue
++            val line = words(h.rest).trim()
++            if (CREDIT.containsMatchIn(line)) continue
++            if (out.size < 5) {
++                val a = flat(line)
++                val t = flat(title)
++                val r = flat(artist)
++                // The first lines often just name the song and its artist.
++                if ((t.isNotEmpty() && a.contains(t) && r.isNotEmpty() && a.contains(r)) || (r.isNotEmpty() && a == r)) continue
++            }
++            if (line.isNotEmpty()) out.add(LyricLine(h.time.toLong(), line))
++        }
++        return out.sortedBy { it.startMs }
++    }
++}
++
++/** One provider's lyrics out of the stream, in the order they are preferred. */
++data class ProviderLyrics(val provider: String, val label: String, val lyrics: Lyrics)
++
++object LyricsStream {
++    /** The stream is complete when it says it answered and didn't fail. */
++    fun clean(body: String): Boolean {
++        var answered = false
++        var error = false
++        for (line in body.lines()) {
++            when (line.removePrefix("event:").takeIf { line.startsWith("event:") }?.trim()) {
++                "metadata", "done" -> answered = true
++                "error" -> error = true
++            }
++        }
++        return answered && !error
++    }
++
++    /** Every provider's lyrics in a complete server-sent-events answer. */
++    fun parse(body: String, title0: String, artist0: String, durationSec: Int?): List<ProviderLyrics> {
++        val out = ArrayList<ProviderLyrics>()
++        var title = title0
++        var artist = artist0
++        for (block in body.split("\n\n").flatMap { it.split("\r\n\r\n") }) {
++            var event = ""
++            val data = StringBuilder()
++            for (line in block.lines()) {
++                if (line.startsWith("event:")) event = line.removePrefix("event:").trim()
++                else if (line.startsWith("data:")) data.append(line.removePrefix("data:").trim())
++            }
++            if (data.isEmpty() || data.toString() == "[DONE]") continue
++            val v = try { JSONObject(data.toString()) } catch (e: JSONException) { continue }
++            if (event == "metadata") {
++                v.str("song")?.let { title = it }
++                v.str("artist")?.let { artist = it }
++                continue
++            }
++            val r = v.optJSONObject("results") ?: continue
++            fun s(k: String): String? = r.optString(k, "").takeIf { it.isNotEmpty() }
++            fun push(provider: String, label: String, lines: List<LyricLine>, synced: Boolean) {
++                if (lines.isEmpty()) return
++                out.removeAll { it.provider == provider && it.lyrics.synced == synced }
++                out.add(ProviderLyrics(provider, label, Lyrics(lines, synced, label)))
++            }
++            when (v.optString("provider", "")) {
++                "lrclib" -> {
++                    s("synced")?.let { push("lrclib", "LRCLib", Lrc.parse(it), true) }
++                    s("plain")?.let { push("lrclib", "LRCLib", Lrc.parsePlain(it), false) }
++                }
++                "kugou" -> s("lyrics")?.let { raw ->
++                    val lrc = try { JSONObject(raw).optString("lyrics", "") } catch (e: JSONException) { raw }
++                    push("kugou", "KuGou", Lrc.parse(lrc), true)
++                }
++                "qq" -> s("lyrics")?.let { raw ->
++                    val text = try { JSONObject(raw).optString("lyrics", "") } catch (e: JSONException) { raw }
++                    push("qq", "QQ Music", Qrc.parse(text, title, artist), true)
++                }
++                "golyrics" -> s("lyrics")?.let { raw ->
++                    val ttml = try { JSONObject(raw).optString("ttml", "").ifEmpty { raw } } catch (e: JSONException) { raw }
++                    push("golyrics", "Better Lyrics", Ttml.parse(ttml), true)
++                }
++                "binimum" -> s("lyrics")?.let { push("binimum", "Binimum", Ttml.parse(it), true) }
++            }
++        }
++        return out
++    }
++
++    private val PREFERENCE = listOf("golyrics", "binimum", "qq", "lrclib", "kugou")
++
++    /** The best of them: a synced one in the preferred order, else plain words. */
++    fun best(found: List<ProviderLyrics>): Lyrics? {
++        for (p in PREFERENCE) {
++            found.firstOrNull { it.provider == p && it.lyrics.synced }?.let { return it.lyrics }
++        }
++        return found.firstOrNull { !it.lyrics.synced }?.lyrics ?: found.firstOrNull()?.lyrics
++    }
++}
++
++/** Finds lyrics: Aeri's proxy first, LRCLib directly when the proxy is down or has none. */
++class LyricsService(
++    private val http: Http,
++    private val lrclib: LrcLib,
++    private val userAgent: String,
++    private val proxy: String = "https://lyrics.aerimusic.app/",
++    private val clock: () -> Long = { System.currentTimeMillis() },
++) {
++    @Volatile private var downUntil = 0L
++
++    fun find(videoId: String, title: String, artist: String, album: String?, durationSec: Int?): Lyrics? {
++        val fromProxy = try { viaProxy(videoId, title, artist, album, durationSec) } catch (e: Exception) { null }
++        if (fromProxy != null) return fromProxy
++        return lrclib.find(title, artist, durationSec)
++    }
++
++    private fun viaProxy(videoId: String, title: String, artist: String, album: String?, durationSec: Int?): Lyrics? {
++        if (clock() < downUntil || videoId.isEmpty()) return null
++        val form = LinkedHashMap<String, String>()
++        form["videoId"] = videoId
++        if (title.isNotEmpty()) form["song"] = title
++        if (artist.isNotEmpty()) form["artist"] = artist
++        if (durationSec != null && durationSec > 0) form["duration"] = durationSec.toString()
++        if (!album.isNullOrEmpty()) form["album"] = album
++        form["alwaysFetchMetadata"] = "false"
++        val res = try {
++            http.postForm("${proxy}v2/lyrics", mapOf("User-Agent" to userAgent), form, 20_000)
++        } catch (e: Exception) {
++            downUntil = clock() + 60_000
++            return null
++        }
++        if (!res.ok) {
++            // A busy or broken proxy gets a rest; a refusal of this request alone doesn't.
++            if (res.code == 429 || res.code >= 500) downUntil = clock() + 60_000
++            return null
++        }
++        return LyricsStream.best(LyricsStream.parse(res.body, title, artist, durationSec))
++    }
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Models.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Models.kt
+index ac16587..320712d 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/Models.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Models.kt
+@@ -44,6 +44,8 @@ data class CollectionPage(
+     val continuation: String?,
+     /** The id to save it to the library with (an album's `OLAK5uy_…`, a playlist's `PL…`). */
+     val playlistId: String? = null,
++    /** An album's artist, as its header credits them. */
++    val artist: String? = null,
+ )
+ 
+ data class ArtistPage(
+@@ -58,8 +60,8 @@ data class ArtistPage(
+ 
+ data class LyricLine(val startMs: Long, val text: String)
+ 
+-/** [synced] lyrics have a start time per line; plain ones have startMs = -1. */
+-data class Lyrics(val lines: List<LyricLine>, val synced: Boolean)
++/** [synced] lyrics have a start time per line; plain ones have startMs = -1. [source] names where they came from. */
++data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String? = null)
+ 
+ enum class SearchFilter(val label: String, val params: String) {
+     SONGS("Songs", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"),
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Parsers.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Parsers.kt
+index 6c6c638..a4146c6 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/Parsers.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Parsers.kt
+@@ -183,13 +183,98 @@ object Parsers {
+         return if (entries.isEmpty()) null else Shelf(title, entries)
+     }
+ 
+-    fun shelves(contents: List<JSONObject>): List<Shelf> = contents.mapNotNull { shelf(it) }
++    /**
++     * YouTube Music can send the Speed dial in both its old carousel and the newer grid
++     * (`musicGridCarouselShelfViewModel`) while it rolls the grid out: the grid's is kept.
++     */
++    fun shelves(contents: List<JSONObject>): List<Shelf> {
++        val parsed = contents.mapNotNull { s ->
++            val g = s.obj("musicGridCarouselShelfViewModel")
++            if (g != null) gridShelf(g)?.let { Triple(true, it, gridIsSpeedDial(g)) }
++            else shelf(s)?.let { Triple(false, it, false) }
++        }
++        val gridDialTitles = parsed.filter { it.first && it.third }.map { it.second.title.lowercase() }
++        return parsed.filter { (grid, shelf, _) -> grid || shelf.title.lowercase() !in gridDialTitles }.map { it.second }
++    }
++
++    private fun gridIsSpeedDial(g: JSONObject): Boolean {
++        val headline = g.str("header", "sectionHeaderViewModel", "headline", "content").orEmpty()
++        return headline.equals("speed dial", ignoreCase = true) ||
++            g.objs("contents").any { it.str("lockupViewModel", "contentType") == "LOCKUP_CONTENT_TYPE_SPEED_DIAL" }
++    }
++
++    /** A shelf in YouTube Music's view-model form, which the web client uses for the Speed dial. */
++    private fun gridShelf(g: JSONObject): Shelf? {
++        val dial = gridIsSpeedDial(g)
++        val headline = g.str("header", "sectionHeaderViewModel", "headline", "content")?.takeIf { it.isNotEmpty() }
++        val title = headline ?: if (dial) "Speed dial" else return null
++        val entries = g.objs("contents").mapNotNull { lockupEntry(it.obj("lockupViewModel")) }
++        return if (entries.isEmpty()) null else Shelf(title, entries)
++    }
++
++    /** A lockup view model as a tile: its title, the line under it, its picture and what its tap opens. */
++    fun lockupEntry(r: JSONObject?): Entry? {
++        if (r == null) return null
++        val title = r.str("metadata", "lockupMetadataViewModel", "title", "content")?.takeIf { it.isNotEmpty() } ?: return null
++        val tap = r.obj("rendererContext", "commandContext", "onTap", "innertubeCommand") ?: return null
++        val parts = r.objs("metadata", "lockupMetadataViewModel", "metadata", "contentMetadataViewModel", "metadataRows")
++            .flatMap { it.objs("metadataParts") }
++        val subtitle = parts.mapNotNull { it.str("text", "content") }.filter { it.isNotEmpty() }.joinToString(" • ")
++        val artists = parts.flatMap { lockupArtists(it.obj("text")) }
++        val image = r.obj("contentImage")
++        val sources = image.objs("thumbnailViewModel", "image", "sources").ifEmpty {
++            image.objs("collectionThumbnailViewModel", "primaryThumbnail", "thumbnailViewModel", "image", "sources")
++        }
++        val thumb = hiRes(sources.lastOrNull()?.optString("url")?.takeIf { it.isNotEmpty() }, 400)
++
++        val videoId = tap.str("watchEndpoint", "videoId")?.takeIf { it.isNotEmpty() }
++        if (videoId != null) return Track(videoId, title, artists, null, null, thumb)
++        val list = tap.str("watchPlaylistEndpoint", "playlistId")?.takeIf { it.isNotEmpty() }
++        if (list != null) return Card(CardKind.PLAYLIST, title, subtitle, thumb, null, null, list)
++        val t = target(tap) ?: return null
++        return Card(t.kind, title, subtitle, thumb, t.browseId, t.videoId, t.playlistId)
++    }
++
++    /** The artists linked in a lockup's text ("A & B"), each named by the part of it their command covers. */
++    private fun lockupArtists(text: JSONObject?): List<String> {
++        val content = text.str("content") ?: return emptyList()
++        val runs = text.objs("commandRuns")
++        val out = ArrayList<String>()
++        for (run in runs) {
++            val be = run.obj("onTap", "innertubeCommand", "browseEndpoint") ?: continue
++            val type = be.str("browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType")
++            if (type != PAGE_ARTIST && type != PAGE_CHANNEL) continue
++            val start = run.optInt("startIndex", -1)
++            val len = run.optInt("length", -1)
++            val name = if (start >= 0 && len > 0 && start + len <= content.length) content.substring(start, start + len)
++            else if (runs.size == 1) content else continue
++            if (name.isNotEmpty() && name !in out) out.add(name)
++        }
++        return out
++    }
++
++    // -------------------------------------------------------------- search suggestions
++
++    /** The typed-ahead suggestions of a `music/get_search_suggestions` answer, past searches included. */
++    fun suggestions(v: JSONObject): List<String> {
++        val items = ArrayList<JSONObject>()
++        for (section in v.objs("contents")) {
++            items.addAll(section.objs("searchSuggestionsSectionRenderer", "contents"))
++        }
++        return items.mapNotNull { i ->
++            val r = i.obj("historySuggestionRenderer") ?: i.obj("searchSuggestionRenderer")
++            textOf(r.obj("suggestion"))
++        }.distinct()
++    }
+ 
+     fun shelfToken(node: Any?): String? =
+         node.str("continuations", 0, "nextContinuationData", "continuation")
+ 
++    /** The token of a trailing "load more" item: its command, or one of several (a playlist sorted by votes). */
+     fun itemToken(items: List<JSONObject>): String? = items.firstNotNullOfOrNull {
+-        it.str("continuationItemRenderer", "continuationEndpoint", "continuationCommand", "token")
++        val more = it.obj("continuationItemRenderer", "continuationEndpoint")
++        more.str("continuationCommand", "token")
++            ?: more.objs("commandExecutorCommand", "commands").firstNotNullOfOrNull { c -> c.str("continuationCommand", "token") }
+     }
+ 
+     // -------------------------------------------------------------------- search
+@@ -297,7 +382,7 @@ object Parsers {
+                     it.str("musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "playlistId")
+                 }
+         } else id.removePrefix("VL")
+-        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token, playlistId)
++        return CollectionPage(id, isAlbum, title, subtitle, thumb, description, tracks, token, playlistId, if (isAlbum) strapline else null)
+     }
+ 
+     /** Rows and next token of a playlist continuation. */
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/PlaylistExport.kt b/android/app/src/main/java/io/github/ytmrs/android/core/PlaylistExport.kt
+new file mode 100644
+index 0000000..c292076
+--- /dev/null
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/PlaylistExport.kt
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// A playlist's songs as a CSV or JSON file, in the shape ytm-rs (src/playlist_export.rs) by
++// grapedjuice (now Aeri) writes: https://github.com/grapedjuice/ytm-rs  (GPL-3.0).
++
++package io.github.ytmrs.android.core
++
++import org.json.JSONArray
++import org.json.JSONObject
++
++object PlaylistExport {
++    /** A spreadsheet would read this cell as a formula; a `'` in front keeps it text. */
++    private fun formulaLike(cell: String) = cell.isNotEmpty() && cell[0] in "=+-@\t\r\n"
++
++    private fun cell(s: String): String = "\"" + (if (formulaLike(s)) "'" else "") + s.replace("\"", "\"\"") + "\""
++
++    /** UTF-8 with a BOM so Excel recognises it. */
++    fun csv(tracks: List<Track>): String {
++        val sb = StringBuilder("\uFEFFposition,title,artists,album,durationSeconds,videoId,url\r\n")
++        for ((i, t) in tracks.withIndex()) {
++            sb.append(i + 1).append(',')
++                .append(cell(t.title)).append(',')
++                .append(cell(t.artists.joinToString(", "))).append(',')
++                .append(cell(t.album.orEmpty())).append(',')
++                .append(t.durationSec?.toString().orEmpty()).append(',')
++                .append("\"").append(t.videoId.replace("\"", "\"\"")).append("\",")
++                .append("\"https://music.youtube.com/watch?v=").append(t.videoId.replace("\"", "\"\"")).append("\"\r\n")
++        }
++        return sb.toString()
++    }
++
++    fun json(page: CollectionPage): String {
++        val rows = JSONArray()
++        for ((i, t) in page.tracks.withIndex()) {
++            rows.put(
++                JSONObject()
++                    .put("position", i + 1)
++                    .put("title", t.title)
++                    .put("artists", JSONArray(t.artists))
++                    .put("album", t.album ?: JSONObject.NULL)
++                    .put("durationSeconds", t.durationSec ?: JSONObject.NULL)
++                    .put("videoId", t.videoId)
++                    .put("url", "https://music.youtube.com/watch?v=${t.videoId}"),
++            )
++        }
++        return JSONObject()
++            .put("name", page.title)
++            .put("id", page.playlistId ?: page.id.removePrefix("VL"))
++            .put("description", page.description ?: JSONObject.NULL)
++            .put("trackCount", page.tracks.size)
++            .put("tracks", rows)
++            .toString(2)
++    }
++
++    /** "1 hr 12 min", "48 min", "3 min" for a playlist's header; null when no song has a length. */
++    fun totalTime(tracks: List<Track>): String? {
++        val secs = tracks.sumOf { it.durationSec ?: 0 }
++        if (secs <= 0) return null
++        val minutes = (secs + 30) / 60
++        val h = minutes / 60
++        val m = minutes % 60
++        return when {
++            h > 0 && m > 0 -> "$h hr $m min"
++            h > 0 -> "$h hr"
++            else -> "${maxOf(m, 1)} min"
++        }
++    }
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/Session.kt b/android/app/src/main/java/io/github/ytmrs/android/core/Session.kt
+index 5d12621..a8b9bb7 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/Session.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/Session.kt
+@@ -26,8 +26,9 @@ class Session(
+         return null
+     }
+ 
+-    val hasSapisid: Boolean
+-        get() = cookieValue("SAPISID") != null || cookieValue("__Secure-3PAPISID") != null
++    /** Whether the cookies carry what music.youtube.com needs: a first-party SAPISID with a value. */
++    val hasAuthCookie: Boolean
++        get() = listOf("SAPISID", "__Secure-1PAPISID").any { !cookieValue(it).isNullOrBlank() }
+ 
+     /** `SAPISIDHASH <ts>_<sha1>` (plus the 1P/3P variants), the way youtube.com signs requests. */
+     fun authorization(origin: String, nowSec: Long): String {
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/core/YtmApi.kt b/android/app/src/main/java/io/github/ytmrs/android/core/YtmApi.kt
+index 13e4c03..21b487c 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/core/YtmApi.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/core/YtmApi.kt
+@@ -54,7 +54,7 @@ class YtmApi(
+             if (c.startsWith("__Secure-YEC=")) c.removePrefix("__Secure-YEC=").substringBefore(';').ifEmpty { null } else null
+         }
+         val visitor = cookie ?: between(html, "\"VISITOR_DATA\":\"", "\"")
+-            ?: throw ApiException("No YouTube visitor ID on the page")
++            ?: throw shortPage(html, res.url.contains("consent."))
+         val version = between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"")
+             ?: between(html, "\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"", "\"")
+             ?: FALLBACK_VERSION
+@@ -63,6 +63,18 @@ class YtmApi(
+ 
+     fun visitorData(fresh: Boolean = false): String = web(fresh).visitorData
+ 
++    /** Why music.youtube.com sent a page without a visitor ID: Google's bot check, a consent page, nothing, or the region. */
++    private fun shortPage(html: String, consent: Boolean): ApiException {
++        val lower = html.lowercase()
++        return when {
++            listOf("google.com/sorry", "unusual traffic", "recaptcha").any { lower.contains(it) } ->
++                ApiException("Google is asking this connection for a bot check. Try again later, or from another network.")
++            consent -> ApiException("music.youtube.com asked to accept its cookies first. Try again.")
++            html.isBlank() -> ApiException("music.youtube.com sent an empty page. Try again.")
++            else -> ApiException("YouTube Music isn't available from this connection's country.")
++        }
++    }
++
+     /** POSTs [body] to `/youtubei/v1/<endpoint>`, retrying once with fresh page data. */
+     fun call(endpoint: String, body: JSONObject, auth: Auth = Auth.ANON): JSONObject {
+         var last: Exception? = null
+@@ -130,8 +142,12 @@ class YtmApi(
+             20_000,
+         )
+         if (!res.ok) throw ApiException("youtube.com answered HTTP ${res.code}", res.code)
+-        val s = Session.fromPage(cookie, res.body) ?: throw ApiException("Not signed in to YouTube", 401)
+-        if (!s.hasSapisid) throw ApiException("The sign-in has no SAPISID cookie", 401)
++        var s = Session.fromPage(cookie, res.body) ?: throw ApiException("Not signed in to YouTube", 401)
++        // Google may have replaced cookies in this very answer; keep them on a brand-new sign-in too.
++        s = s.updated(res.headers["set-cookie"].orEmpty(), year()) ?: s
++        if (!s.hasAuthCookie) {
++            throw ApiException("Those cookies have no SAPISID. Copy the whole Cookie header of a signed-in music.youtube.com request.", 401)
++        }
+         return s
+     }
+ 
+@@ -183,6 +199,12 @@ class YtmApi(
+         return Parsers.searchPage(v, filter)
+     }
+ 
++    /** What to offer while the person types: past searches and completions. */
++    fun suggestions(input: String): List<String> {
++        if (input.isBlank()) return emptyList()
++        return Parsers.suggestions(call("music/get_search_suggestions", JSONObject().put("input", input), Auth.OPTIONAL))
++    }
++
+     fun searchMore(token: String, filter: SearchFilter): SearchPage {
+         return Parsers.searchPage(call("search", JSONObject().put("continuation", token)), filter)
+     }
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/data/Settings.kt b/android/app/src/main/java/io/github/ytmrs/android/data/Settings.kt
+index f90710f..6dc95a0 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/data/Settings.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/data/Settings.kt
+@@ -15,4 +15,9 @@ class Settings(context: Context) {
+     var perListFolders: Boolean
+         get() = prefs.getBoolean("perListFolders", true)
+         set(value) = prefs.edit().putBoolean("perListFolders", value).apply()
++
++    /** Put an album in a folder for its artist, inside the folder for the album itself (Artist/Album). */
++    var artistFolders: Boolean
++        get() = prefs.getBoolean("artistFolders", false)
++        set(value) = prefs.edit().putBoolean("artistFolders", value).apply()
+ }
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/downloads/DownloadManager.kt b/android/app/src/main/java/io/github/ytmrs/android/downloads/DownloadManager.kt
+index d7adc60..b7262fd 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/downloads/DownloadManager.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/downloads/DownloadManager.kt
+@@ -39,8 +39,8 @@ class DownloadManager(
+ 
+     data class Item(
+         val track: Track,
+-        /** Name of the folder (inside the chosen one) to put it in, or null for the chosen folder itself. */
+-        val folder: String?,
++        /** Folders (inside the chosen one, outermost first) to put it in; empty for the chosen folder itself. */
++        val folder: List<String> = emptyList(),
+         val status: Status = Status.QUEUED,
+         val done: Long = 0,
+         val total: Long = 0,
+@@ -77,8 +77,8 @@ class DownloadManager(
+     }
+ 
+     /** Queues [tracks] (skipping ones already saved or queued) and starts the service. */
+-    fun enqueue(tracks: List<Track>, folder: String?) {
+-        val subfolder = if (settings.perListFolders) folder?.let { DownloadNames.sanitize(it) } else null
++    fun enqueue(tracks: List<Track>, folder: List<String>) {
++        val subfolder = folder.map { DownloadNames.sanitize(it) }
+         // A song cancelled earlier can be asked for again.
+         cancelled = cancelled - tracks.map { it.videoId }.toSet()
+         _queue.update { current ->
+@@ -158,9 +158,10 @@ class DownloadManager(
+     private fun download(item: Item, onChange: () -> Unit, stopped: () -> Boolean) {
+         val track = item.track
+         val root = folderOrNull() ?: throw IllegalStateException("The download folder isn't available. Pick it again in Settings.")
+-        val dir = if (item.folder == null) root else {
+-            root.findFile(item.folder)?.takeIf { it.isDirectory } ?: root.createDirectory(item.folder)
+-                ?: throw IllegalStateException("Couldn't create the folder \"${item.folder}\"")
++        var dir: DocumentFile = root
++        for (name in item.folder) {
++            dir = dir.findFile(name)?.takeIf { it.isDirectory } ?: dir.createDirectory(name)
++                ?: throw IllegalStateException("Couldn't create the folder \"$name\"")
+         }
+         var lastFailure: Exception? = null
+         for (attempt in 0 until 2) {
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/playback/PlayerController.kt b/android/app/src/main/java/io/github/ytmrs/android/playback/PlayerController.kt
+index b4708c9..1524bb3 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/playback/PlayerController.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/playback/PlayerController.kt
+@@ -5,6 +5,7 @@ import android.content.Context
+ import android.net.Uri
+ import androidx.core.content.ContextCompat
+ import androidx.media3.common.C
++import androidx.media3.common.MimeTypes
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.MediaMetadata
+ import androidx.media3.common.PlaybackException
+@@ -32,6 +33,13 @@ data class PlayerState(
+     val title: String = "",
+     val artist: String = "",
+     val artwork: String? = null,
++    val album: String? = null,
++    /** What the player is decoding, e.g. "Opus, 130 kbps" (null until it knows). */
++    val audioInfo: String? = null,
++    /** When the sleep timer pauses playback (epoch millis), or 0 when none is set. */
++    val sleepAt: Long = 0,
++    /** Pause when the song that is playing ends. */
++    val sleepAtSongEnd: Boolean = false,
+     val isPlaying: Boolean = false,
+     val isBuffering: Boolean = false,
+     val positionMs: Long = 0,
+@@ -66,6 +74,9 @@ class PlayerController(context: Context) {
+     private var controller: MediaController? = null
+     private val pending = ArrayList<(MediaController) -> Unit>()
+     private var lastError: String? = null
++    private var sleepAt = 0L
++    private var sleepAtSongEnd = false
++    private var sleepJob: kotlinx.coroutines.Job? = null
+ 
+     private val listener = object : Player.Listener {
+         override fun onEvents(player: Player, events: Player.Events) {
+@@ -74,6 +85,12 @@ class PlayerController(context: Context) {
+ 
+         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+             lastError = null
++            // "At the end of this song": the next one has just started, so pause it.
++            if (sleepAtSongEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
++                sleepAtSongEnd = false
++                controller?.pause()
++                publish()
++            }
+         }
+ 
+         override fun onPlayerError(error: PlaybackException) {
+@@ -140,6 +157,10 @@ class PlayerController(context: Context) {
+             title = md?.title?.toString().orEmpty(),
+             artist = md?.artist?.toString().orEmpty(),
+             artwork = md?.artworkUri?.toString(),
++            album = md?.albumTitle?.toString(),
++            audioInfo = audioInfo(c),
++            sleepAt = sleepAt,
++            sleepAtSongEnd = sleepAtSongEnd,
+             isPlaying = c.isPlaying,
+             isBuffering = c.playbackState == Player.STATE_BUFFERING,
+             positionMs = c.currentPosition.coerceAtLeast(0),
+@@ -152,6 +173,47 @@ class PlayerController(context: Context) {
+         )
+     }
+ 
++    /** The codec and bitrate of the audio being decoded, as the player reports them. */
++    private fun audioInfo(c: MediaController): String? {
++        val group = c.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected } ?: return null
++        val f = group.getTrackFormat(0)
++        val codec = when (f.sampleMimeType) {
++            MimeTypes.AUDIO_OPUS -> "Opus"
++            MimeTypes.AUDIO_AAC -> "AAC"
++            MimeTypes.AUDIO_VORBIS -> "Vorbis"
++            MimeTypes.AUDIO_FLAC -> "FLAC"
++            MimeTypes.AUDIO_MPEG -> "MP3"
++            else -> f.sampleMimeType?.removePrefix("audio/")
++        }
++        val kbps = if (f.bitrate > 0) "${f.bitrate / 1000} kbps" else null
++        val hz = if (f.sampleRate > 0) "${f.sampleRate / 1000.0} kHz".replace(".0 ", " ") else null
++        return listOfNotNull(codec, kbps, hz).joinToString(", ").ifEmpty { null }
++    }
++
++    /** Pauses playback after [minutes] (null clears the timer). */
++    fun setSleepTimer(minutes: Int?) {
++        sleepJob?.cancel()
++        sleepAtSongEnd = false
++        sleepAt = if (minutes == null) 0L else System.currentTimeMillis() + minutes * 60_000L
++        if (minutes != null) {
++            sleepJob = scope.launch {
++                delay(minutes * 60_000L)
++                controller?.pause()
++                sleepAt = 0L
++                publish()
++            }
++        }
++        publish()
++    }
++
++    /** Pauses when the song that is playing ends. */
++    fun sleepAtEndOfSong(on: Boolean) {
++        sleepJob?.cancel()
++        sleepAt = 0L
++        sleepAtSongEnd = on
++        publish()
++    }
++
+     // ------------------------------------------------------------------ commands
+ 
+     /** Replaces the queue with [tracks] and starts playing at [start]. */
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/App.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/App.kt
+index f49b864..9c786ab 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/App.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/App.kt
+@@ -123,7 +123,7 @@ fun App(vm: AppViewModel) {
+                     page == Page.DOWNLOADS -> DownloadsScreen(vm, player.mediaId)
+                     page == Page.IMPORT -> ImportScreen(vm)
+                     page == Page.LOGIN ->
+-                        if (vm.signInBusy) LoadingBox() else LoginScreen(onCookies = { vm.onSignInCookies(it) })
++                        if (vm.signInBusy) LoadingBox() else LoginScreen(onCookies = { vm.onSignInCookies(it) }, onPastedCookies = { vm.signInWithPastedCookies(it) })
+                     top is Screen.CollectionScreen -> CollectionScreen(vm, top, player.mediaId)
+                     top is Screen.ArtistScreen -> ArtistScreen(vm, top, player.mediaId)
+                     vm.tab == Tab.HOME -> HomeScreen(vm, player.mediaId)
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/Components.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/Components.kt
+index 33f278f..1fa296f 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/Components.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/Components.kt
+@@ -149,16 +149,30 @@ fun TrackRow(track: Track, current: Boolean, vm: AppViewModel?, onClick: () -> U
+ 
+ /** The "more" button of a song: queue, like, playlists, download. */
+ @Composable
+-fun TrackMenu(vm: AppViewModel, track: Track) {
++fun TrackMenu(vm: AppViewModel, track: Track, player: io.github.ytmrs.android.playback.PlayerState? = null) {
+     var open by remember { mutableStateOf(false) }
++    var showTimer by remember { mutableStateOf(false) }
++    var showInfo by remember { mutableStateOf(false) }
++    if (showTimer && player != null) SleepTimerDialog(vm, player) { showTimer = false }
++    if (showInfo && player != null) SongInfoDialog(player, vm.downloadedIds.contains(track.videoId)) { showInfo = false }
+     val signedIn by vm.signedIn.collectAsStateWithLifecycle()
+     Box {
+         IconButton(onClick = { open = true }) {
+             Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
+         }
+         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+-            DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; vm.player.playNext(track) })
+-            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; vm.player.enqueue(track) })
++            if (player != null) {
++                DropdownMenuItem(
++                    text = { Text(if (player.sleepAt > 0 || player.sleepAtSongEnd) "Sleep timer (on)" else "Sleep timer") },
++                    onClick = { open = false; showTimer = true },
++                )
++                DropdownMenuItem(text = { Text("Song info") }, onClick = { open = false; showInfo = true })
++            } else {
++                DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; vm.player.playNext(track) })
++            }
++            if (player == null) {
++                DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; vm.player.enqueue(track) })
++            }
+             if (signedIn) {
+                 val liked = track.videoId in vm.likedIds
+                 DropdownMenuItem(
+@@ -227,3 +241,24 @@ fun formatTime(ms: Long): String {
+     val s = total % 60
+     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+ }
++
++
++/** "Export" for a playlist or album: its songs as a CSV or JSON file, saved where the person picks. */
++@Composable
++fun ExportMenu(vm: AppViewModel, page: io.github.ytmrs.android.core.CollectionPage) {
++    var open by remember { mutableStateOf(false) }
++    val name = io.github.ytmrs.android.core.DownloadNames.sanitize(page.title)
++    val csv = androidx.activity.compose.rememberLauncherForActivityResult(
++        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
++    ) { uri -> if (uri != null) vm.exportPlaylist(page, asJson = false, uri = uri) }
++    val json = androidx.activity.compose.rememberLauncherForActivityResult(
++        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
++    ) { uri -> if (uri != null) vm.exportPlaylist(page, asJson = true, uri = uri) }
++    Box {
++        androidx.compose.material3.TextButton(onClick = { open = true }, enabled = page.tracks.isNotEmpty()) { Text("Export") }
++        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
++            DropdownMenuItem(text = { Text("As CSV") }, onClick = { open = false; csv.launch("$name.csv") })
++            DropdownMenuItem(text = { Text("As JSON") }, onClick = { open = false; json.launch("$name.json") })
++        }
++    }
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/Dialogs.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/Dialogs.kt
+index 070eb1f..2eae151 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/Dialogs.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/Dialogs.kt
+@@ -84,3 +84,68 @@ fun AddToPlaylistDialog(vm: AppViewModel, tracks: List<Track>) {
+         },
+     )
+ }
++
++
++/** Pause playback after a while, or when the song ends. */
++@Composable
++fun SleepTimerDialog(vm: AppViewModel, player: io.github.ytmrs.android.playback.PlayerState, onClose: () -> Unit) {
++    val on = player.sleepAt > 0 || player.sleepAtSongEnd
++    val left = if (player.sleepAt > 0) ((player.sleepAt - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1) else 0
++    AlertDialog(
++        onDismissRequest = onClose,
++        title = { Text("Sleep timer") },
++        text = {
++            Column {
++                if (on) {
++                    Text(
++                        if (player.sleepAtSongEnd) "Pausing when this song ends." else "Pausing in about $left min.",
++                        color = MaterialTheme.colorScheme.primary,
++                        modifier = Modifier.padding(bottom = 8.dp),
++                    )
++                }
++                for (min in listOf(15, 30, 45, 60)) {
++                    Text(
++                        "$min minutes",
++                        modifier = Modifier.fillMaxWidth().clickable { vm.player.setSleepTimer(min); onClose() }.padding(vertical = 12.dp),
++                    )
++                }
++                Text(
++                    "At the end of this song",
++                    modifier = Modifier.fillMaxWidth().clickable { vm.player.sleepAtEndOfSong(true); onClose() }.padding(vertical = 12.dp),
++                )
++            }
++        },
++        confirmButton = {
++            if (on) TextButton(onClick = { vm.player.setSleepTimer(null); vm.player.sleepAtEndOfSong(false); onClose() }) { Text("Turn off") }
++        },
++        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
++    )
++}
++
++/** What is playing and how it is being decoded. */
++@Composable
++fun SongInfoDialog(player: io.github.ytmrs.android.playback.PlayerState, downloaded: Boolean, onClose: () -> Unit) {
++    AlertDialog(
++        onDismissRequest = onClose,
++        title = { Text("Song info") },
++        text = {
++            Column {
++                InfoLine("Title", player.title)
++                InfoLine("Artist", player.artist)
++                player.album?.let { InfoLine("Album", it) }
++                if (player.durationMs > 0) InfoLine("Length", formatTime(player.durationMs))
++                InfoLine("Audio", player.audioInfo ?: "Not known yet")
++                InfoLine("Source", if (downloaded) "Downloaded file" else "Streamed from YouTube Music")
++            }
++        },
++        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
++    )
++}
++
++@Composable
++private fun InfoLine(label: String, value: String) {
++    Column(Modifier.padding(vertical = 4.dp)) {
++        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
++        Text(value, style = MaterialTheme.typography.bodyMedium)
++    }
++}
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/LibraryScreen.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/LibraryScreen.kt
+index f18bc1d..fabe39f 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/LibraryScreen.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/LibraryScreen.kt
+@@ -129,7 +129,7 @@ private fun LikedSongs(vm: AppViewModel, currentId: String?) {
+                     ) {
+                         Button(onClick = { vm.playCollection(songs, 0) }, enabled = songs.isNotEmpty()) { Text("Play") }
+                         OutlinedButton(onClick = { vm.shuffleCollection(songs) }, enabled = songs.isNotEmpty()) { Text("Shuffle") }
+-                        OutlinedButton(onClick = { vm.download(songs, "Liked songs") }, enabled = songs.isNotEmpty()) { Text("Download all") }
++                        OutlinedButton(onClick = { vm.downloadList(songs, "Liked songs") }, enabled = songs.isNotEmpty()) { Text("Download all") }
+                     }
+                 }
+                 itemsIndexed(songs) { index, track ->
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/LoginScreen.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/LoginScreen.kt
+index 8cc9c2c..d263f2c 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/LoginScreen.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/LoginScreen.kt
+@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.viewinterop.AndroidView
+@@ -31,11 +32,46 @@ private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWe
+  */
+ @SuppressLint("SetJavaScriptEnabled")
+ @Composable
+-fun LoginScreen(onCookies: (String) -> Unit) {
++fun LoginScreen(onCookies: (String) -> Unit, onPastedCookies: (String) -> Unit) {
+     val callback by rememberUpdatedState(onCookies)
+     val sent = remember { mutableStateOf(false) }
+ 
++    var pasting by remember { mutableStateOf(false) }
++    var pasted by remember { mutableStateOf("") }
++    if (pasting) {
++        androidx.compose.material3.AlertDialog(
++            onDismissRequest = { pasting = false },
++            title = { Text("Sign in with cookies") },
++            text = {
++                Column {
++                    Text(
++                        "If Google won't let you sign in here: in a computer's browser that's signed in to music.youtube.com, open DevTools (F12), go to Network, click any request to music.youtube.com and copy its \"Cookie\" request header. Paste it below.",
++                        style = MaterialTheme.typography.bodySmall,
++                    )
++                    androidx.compose.material3.OutlinedTextField(
++                        value = pasted,
++                        onValueChange = { pasted = it },
++                        minLines = 3,
++                        maxLines = 6,
++                        placeholder = { Text("SID=…; SAPISID=…; …") },
++                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
++                    )
++                }
++            },
++            confirmButton = {
++                androidx.compose.material3.TextButton(
++                    onClick = { pasting = false; onPastedCookies(pasted) },
++                    enabled = pasted.isNotBlank(),
++                ) { Text("Sign in") }
++            },
++            dismissButton = { androidx.compose.material3.TextButton(onClick = { pasting = false }) { Text("Cancel") } },
++        )
++    }
++
+     Column(Modifier.fillMaxSize()) {
++        androidx.compose.material3.TextButton(onClick = { pasting = true }, modifier = Modifier.padding(horizontal = 4.dp)) {
++            Text("Can't sign in here? Paste cookies instead")
++        }
+         Text(
+             "Sign in with Google. Your password goes straight to Google; this app keeps only the session it gets back, encrypted on this device.",
+             style = MaterialTheme.typography.bodySmall,
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/NowPlaying.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/NowPlaying.kt
+index c3992c1..d62c408 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/NowPlaying.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/NowPlaying.kt
+@@ -103,7 +103,7 @@ fun NowPlayingScreen(vm: AppViewModel, state: PlayerState, onClose: () -> Unit)
+ 
+     val mediaId = state.mediaId
+     LaunchedEffect(mediaId, state.durationMs > 0) {
+-        if (mediaId != null) vm.loadLyrics(mediaId, state.title, state.artist, state.durationMs)
++        if (mediaId != null) vm.loadLyrics(mediaId, state.title, state.artist, state.album, state.durationMs)
+     }
+ 
+     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+@@ -166,7 +166,8 @@ fun NowPlayingScreen(vm: AppViewModel, state: PlayerState, onClose: () -> Unit)
+                     }
+                     TrackMenu(
+                         vm,
+-                        Track(mediaId, state.title, state.artist.split(", ").filter { it.isNotEmpty() }, null, null, state.artwork),
++                        player = state,
++                        track = Track(mediaId, state.title, state.artist.split(", ").filter { it.isNotEmpty() }, null, null, state.artwork),
+                     )
+                 }
+             }
+@@ -252,7 +253,17 @@ private fun LyricsPanel(vm: AppViewModel, state: PlayerState) {
+             if (lyrics == null || lyrics.lines.isEmpty()) {
+                 Text("No lyrics found for this song", color = MaterialTheme.colorScheme.onSurfaceVariant)
+             } else {
+-                LyricLines(vm, lyrics, state.positionMs)
++                Column(Modifier.fillMaxSize()) {
++                    Box(Modifier.weight(1f)) { LyricLines(vm, lyrics, state.positionMs) }
++                    lyrics.source?.let {
++                        Text(
++                            "Lyrics: $it",
++                            style = MaterialTheme.typography.labelSmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            modifier = Modifier.padding(top = 4.dp),
++                        )
++                    }
++                }
+             }
+         }
+     }
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/Screens.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/Screens.kt
+index 7719c00..770478e 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/Screens.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/Screens.kt
+@@ -1,5 +1,6 @@
+ package io.github.ytmrs.android.ui
+ 
++import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+@@ -50,6 +51,7 @@ import io.github.ytmrs.android.R
+ import io.github.ytmrs.android.Screen
+ import io.github.ytmrs.android.UiState
+ import io.github.ytmrs.android.core.Card
++import io.github.ytmrs.android.core.PlaylistExport
+ import io.github.ytmrs.android.core.SearchFilter
+ import io.github.ytmrs.android.core.Track
+ 
+@@ -80,13 +82,13 @@ fun SearchScreen(vm: AppViewModel, currentId: String?) {
+     Column(Modifier.fillMaxSize()) {
+         OutlinedTextField(
+             value = vm.query,
+-            onValueChange = { vm.query = it },
++            onValueChange = { vm.onQueryChanged(it) },
+             singleLine = true,
+-            placeholder = { Text("Search YouTube Music") },
++            placeholder = { Text("Search or paste a link") },
+             leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+             trailingIcon = {
+                 if (vm.query.isNotEmpty()) {
+-                    IconButton(onClick = { vm.query = "" }) {
++                    IconButton(onClick = { vm.onQueryChanged("") }) {
+                         Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear")
+                     }
+                 }
+@@ -111,9 +113,24 @@ fun SearchScreen(vm: AppViewModel, currentId: String?) {
+             }
+         }
+         Spacer(Modifier.height(4.dp))
++        if (vm.suggestions.isNotEmpty()) {
++            LazyColumn(Modifier.fillMaxSize()) {
++                items(vm.suggestions) { text ->
++                    Text(
++                        text,
++                        style = MaterialTheme.typography.bodyLarge,
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .clickable { vm.pickSuggestion(text) }
++                            .padding(horizontal = 16.dp, vertical = 14.dp),
++                    )
++                }
++            }
++            return@Column
++        }
+         when (val s = vm.search) {
+             null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+-                Text("Find songs, albums, artists and playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
++                Text("Find songs, albums, artists and playlists, or paste a link", color = MaterialTheme.colorScheme.onSurfaceVariant)
+             }
+             is UiState.Loading -> LoadingBox()
+             is UiState.Error -> ErrorBox(s.message, onRetry = { vm.runSearch() })
+@@ -185,10 +202,17 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
+                                 Text("Shuffle")
+                             }
+                         }
++                        PlaylistExport.totalTime(page.tracks)?.let { total ->
++                            Text(
++                                "${page.tracks.size} songs • $total",
++                                style = MaterialTheme.typography.bodySmall,
++                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            )
++                        }
+                         Spacer(Modifier.height(8.dp))
+                         val signedIn by vm.signedIn.collectAsStateWithLifecycle()
+                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-                            TextButton(onClick = { vm.download(page.tracks, page.title) }, enabled = page.tracks.isNotEmpty()) {
++                            TextButton(onClick = { vm.downloadCollection(page) }, enabled = page.tracks.isNotEmpty()) {
+                                 Icon(painterResource(R.drawable.ic_download), contentDescription = null)
+                                 Spacer(Modifier.width(4.dp))
+                                 Text("Download")
+@@ -201,6 +225,7 @@ fun CollectionScreen(vm: AppViewModel, screen: Screen.CollectionScreen, currentI
+                                     TextButton(onClick = { vm.saveToLibrary(page, true) }) { Text("Save") }
+                                 }
+                             }
++                            ExportMenu(vm, page)
+                         }
+                         page.description?.let {
+                             Spacer(Modifier.height(12.dp))
+@@ -294,7 +319,7 @@ fun AboutScreen() {
+         SectionHeading("Credits")
+         Text(
+             "This app is an Android port of ytm-rs, the native YouTube Music desktop client written " +
+-                "in Rust by grapedjuice. The way it talks to YouTube Music (the API requests, the " +
++                "in Rust by grapedjuice (the desktop app is now called Aeri, aerimusic.app). The way it talks to YouTube Music (the API requests, the " +
+                 "stream clients, the parsing, the lyrics matching) follows their work, and this " +
+                 "project would not exist without it. Thank you!",
+             style = MaterialTheme.typography.bodyMedium,
+@@ -302,11 +327,14 @@ fun AboutScreen() {
+         TextButton(onClick = { uri.openUri("https://github.com/grapedjuice/ytm-rs") }) {
+             Text("github.com/grapedjuice/ytm-rs")
+         }
++        TextButton(onClick = { uri.openUri("https://aerimusic.app") }) {
++            Text("aerimusic.app")
++        }
+ 
+         SectionHeading("Also thanks to")
+         Text(
+             "yt-dlp, whose client definitions ytm-rs and this app mirror.\n" +
+-                "LRCLib (lrclib.net) for synced lyrics.\n" +
++                "LRCLib (lrclib.net), Aeri's lyrics service and its providers for synced lyrics.\n" +
+                 "AndroidX Media3, Jetpack Compose, OkHttp and Coil.",
+             style = MaterialTheme.typography.bodyMedium,
+         )
+diff --git a/android/app/src/main/java/io/github/ytmrs/android/ui/SettingsScreen.kt b/android/app/src/main/java/io/github/ytmrs/android/ui/SettingsScreen.kt
+index 494f16f..0592161 100644
+--- a/android/app/src/main/java/io/github/ytmrs/android/ui/SettingsScreen.kt
++++ b/android/app/src/main/java/io/github/ytmrs/android/ui/SettingsScreen.kt
+@@ -102,6 +102,18 @@ fun SettingsScreen(vm: AppViewModel) {
+             Switch(checked = vm.perListFolders, onCheckedChange = { vm.updatePerListFolders(it) })
+         }
+         Spacer(Modifier.height(8.dp))
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++            Column(Modifier.weight(1f)) {
++                Text("Artist folder for albums")
++                Text(
++                    "An album goes in its artist's folder: Artist / Album. Needs the setting above.",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++            }
++            Switch(checked = vm.artistFolders, onCheckedChange = { vm.updateArtistFolders(it) }, enabled = vm.perListFolders)
++        }
++        Spacer(Modifier.height(8.dp))
+         Text(
+             "Songs are saved as .m4a (AAC) files named \"Artist - Title\". Downloaded songs play from the file, with no data use.",
+             style = MaterialTheme.typography.bodySmall,
+diff --git a/android/app/src/test/java/io/github/ytmrs/android/core/Core3Test.kt b/android/app/src/test/java/io/github/ytmrs/android/core/Core3Test.kt
+new file mode 100644
+index 0000000..085668a
+--- /dev/null
++++ b/android/app/src/test/java/io/github/ytmrs/android/core/Core3Test.kt
+@@ -0,0 +1,423 @@
++package io.github.ytmrs.android.core
++
++import org.json.JSONArray
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++private class Fake3(
++    val onGet: (String) -> HttpResult = { HttpResult(404, "", emptyMap()) },
++    val onForm: (String, Map<String, String>) -> HttpResult = { _, _ -> HttpResult(404, "", emptyMap()) },
++    val onPost: (String, String) -> HttpResult = { _, _ -> HttpResult(200, "{}", emptyMap()) },
++) : Http {
++    val gets = ArrayList<String>()
++    val forms = ArrayList<Map<String, String>>()
++    override fun get(url: String, headers: Map<String, String>, timeoutMs: Long): HttpResult { gets.add(url); return onGet(url) }
++    override fun postJson(url: String, headers: Map<String, String>, body: String, timeoutMs: Long) = onPost(url, body)
++    override fun postForm(url: String, headers: Map<String, String>, form: Map<String, String>, timeoutMs: Long): HttpResult {
++        forms.add(form); return onForm(url, form)
++    }
++}
++
++class CookiesTest {
++    // Test vectors from ytm-rs's own tests (src/ui/account.rs).
++    @Test fun headerPrefixAndWhitespace() {
++        assertEquals("SAPISID=abc; SID=xyz", Cookies.normalizeHeader("  SAPISID=abc; SID=xyz  "))
++        assertEquals("SAPISID=abc; SID=xyz", Cookies.normalizeHeader("Cookie: SAPISID=abc; SID=xyz"))
++        assertEquals("SAPISID=abc", Cookies.normalizeHeader("cookie:  SAPISID=abc "))
++        assertEquals("SAPISID=abc; SID=xyz", Cookies.normalizeHeader("\"Cookie: SAPISID=abc; SID=xyz\""))
++    }
++
++    @Test fun headersPastedOverSeveralLines() {
++        assertEquals("SAPISID=abc; SID=def", Cookies.normalizeHeader("SAPISID=abc\nSID=def"))
++        assertEquals("SAPISID=abc; SID=def", Cookies.normalizeHeader("SAPISID=abc SID=def"))
++        assertEquals("SAPISID=abcd; SID=def; X=1", Cookies.normalizeHeader("SAPISID=ab cd;  SID=def ; X=1"))
++        assertEquals("SAPISID=abc; SID=def; __Secure-1PAPISID=ghi", Cookies.normalizeHeader("SAPISID=abc;\r\nSID=def;\n__Secure-1PAPISID=ghi"))
++        assertEquals("SAPISID=abc; SID=def", Cookies.normalizeHeader("Cookie:\n  SAPISID=abc\n\n  SID=def\n"))
++        assertEquals("SAPISID=abcd; SID=def", Cookies.normalizeHeader("SAPISID=ab\ncd; SID=def"))
++        assertEquals("SAPISID=abc; SID=def", Cookies.normalizeHeader("SAPISID=abc\n; SID=def"))
++    }
++}
++
++class SignInTest {
++    // From ytm-rs's tests (src/webmusic.rs): a session needs a SAPISID with a value.
++    @Test fun aSessionNeedsAFirstPartySapisid() {
++        assertTrue(Session("SID=x; SAPISID=abc").hasAuthCookie)
++        assertTrue(Session("__Secure-1PAPISID=abc").hasAuthCookie)
++        assertTrue(!Session("SID=x; SAPISID=").hasAuthCookie)
++        assertTrue(!Session("SAPISID= ; __Secure-1PAPISID=").hasAuthCookie)
++        assertTrue(!Session("__Secure-3PAPISID=abc").hasAuthCookie)
++    }
++
++    private val page = "\"USER_SESSION_ID\":\"1\" \"datasyncId\":\"12||\" \"SESSION_INDEX\":\"0\" \"VISITOR_DATA\":\"VD\""
++
++    @Test fun verifyingKeepsCookiesGoogleRotatedInTheAnswer() {
++        val http = Fake3(onGet = { HttpResult(200, page, mapOf("set-cookie" to listOf("__Secure-1PSIDTS=new; Domain=.youtube.com; Path=/"))) })
++        val s = YtmApi(http).verifySession("SAPISID=k; __Secure-1PSIDTS=old")
++        assertTrue(s.cookie.contains("__Secure-1PSIDTS=new"))
++        assertEquals("VD", s.visitorData)
++    }
++
++    @Test fun cookiesWithoutSapisidAreRefused() {
++        val http = Fake3(onGet = { HttpResult(200, page, emptyMap()) })
++        try {
++            YtmApi(http).verifySession("SID=x")
++            throw AssertionError("expected an error")
++        } catch (e: ApiException) {
++            assertTrue(e.message!!.contains("SAPISID"))
++        }
++        val signedOut = Fake3(onGet = { HttpResult(200, "a page", emptyMap()) })
++        try {
++            YtmApi(signedOut).verifySession("SAPISID=x")
++            throw AssertionError("expected an error")
++        } catch (e: ApiException) {
++            assertEquals(401, e.code)
++        }
++    }
++
++    @Test fun shortPagesAreToldApart() {
++        fun why(html: String): String {
++            val api = YtmApi(Fake3(onGet = { HttpResult(200, html, emptyMap()) }))
++            try { api.web(); return "no error" } catch (e: ApiException) { return e.message!! }
++        }
++        assertTrue(why("<form action=\"https://www.google.com/sorry/index\">").contains("bot check"))
++        assertTrue(why("Our systems have detected Unusual Traffic").contains("bot check"))
++        assertTrue(why("  ").contains("empty page"))
++        assertTrue(why("<html>YouTube Music isn't available in your country</html>").contains("country"))
++    }
++}
++
++class LinksTest {
++    private fun p(s: String) = Links.parse(s)
++
++    @Test fun youtubeSongsAndVideos() {
++        val song = Link.Song("lYBUbBu4W08", null, null)
++        for (u in listOf(
++            "https://music.youtube.com/watch?v=lYBUbBu4W08",
++            "https://music.youtube.com/watch?si=abc&v=lYBUbBu4W08&feature=share#x",
++            "http://www.youtube.com/watch?v=lYBUbBu4W08&t=",
++            "HTTPS://M.YouTube.com/watch?v=lYBUbBu4W08",
++            "youtu.be/lYBUbBu4W08?si=abc",
++            "https://www.youtube.com/shorts/lYBUbBu4W08",
++            "https://youtube.com/live/lYBUbBu4W08?feature=share",
++            "  <https://youtu.be/lYBUbBu4W08>\n",
++            "listen to this: https://youtu.be/lYBUbBu4W08, it's good",
++        )) assertEquals(song, p(u))
++        assertEquals(Link.Song("lYBUbBu4W08", "PLabc123", null), p("https://music.youtube.com/watch?v=lYBUbBu4W08&list=PLabc123"))
++        // A radio's list belongs to whoever copied the link.
++        assertEquals(song, p("https://music.youtube.com/watch?v=lYBUbBu4W08&list=RDAMVMlYBUbBu4W08"))
++        assertEquals(Link.Song("lYBUbBu4W08", null, 90), p("https://youtu.be/lYBUbBu4W08?t=1m30s"))
++        assertEquals(Link.Song("lYBUbBu4W08", null, 3723), p("https://youtu.be/lYBUbBu4W08?t=1h2m3s"))
++        assertEquals(Link.Song("lYBUbBu4W08", null, 42), p("https://youtu.be/lYBUbBu4W08?t=42"))
++    }
++
++    @Test fun pagesAndPlaylists() {
++        assertEquals(Link.Playlist("PLabc"), p("https://music.youtube.com/playlist?list=PLabc"))
++        assertEquals(Link.Playlist("PLabc"), p("https://www.youtube.com/watch?list=PLabc"))
++        assertEquals(Link.Page(CardKind.ALBUM, "MPREb_abc"), p("https://music.youtube.com/browse/MPREb_abc"))
++        assertEquals(Link.Page(CardKind.ARTIST, "UCabc123"), p("https://music.youtube.com/channel/UCabc123"))
++        assertEquals(Link.Playlist("PLxyz"), p("https://music.youtube.com/browse/VLPLxyz"))
++    }
++
++    @Test fun notLinks() {
++        assertNull(p("hello world"))
++        assertNull(p("https://example.com/watch?v=lYBUbBu4W08"))
++        assertNull(p("ftp://youtu.be/lYBUbBu4W08"))
++        assertNull(p("https://youtu.be/short"))
++    }
++
++    private fun item(u: String) = (p(u) as? Link.Elsewhere)?.item
++
++    // Cases from ytm-rs's own tests (src/elsewhere.rs).
++    @Test fun otherServices() {
++        val track = ElsewhereItem.SpotifyTrack("4PTG3Z6ehGkBFwjybzWkR8")
++        for (u in listOf(
++            "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",
++            "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8?si=1a2b3c4d5e6f",
++            "https://open.spotify.com/intl-de/track/4PTG3Z6ehGkBFwjybzWkR8?si=x&context=y",
++            "http://open.spotify.com/embed/track/4PTG3Z6ehGkBFwjybzWkR8",
++            "open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",
++            "listen: <https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8>!",
++        )) assertEquals(track, item(u))
++        assertEquals(ElsewhereItem.SpotifyAlbum("6eUW0wxWtzkFdaEFsTJto6"), item("https://open.spotify.com/album/6eUW0wxWtzkFdaEFsTJto6?si=abc"))
++        assertEquals(Link.SpotifyPlaylist("37i9dQZF1DXcBWIGoYBM5M"), p("https://open.spotify.com/intl-fr/playlist/37i9dQZF1DXcBWIGoYBM5M"))
++        assertEquals(ElsewhereItem.Short("https://spotify.link/ZcVGq9dB2Mb"), item("https://spotify.link/ZcVGq9dB2Mb"))
++
++        assertEquals(ElsewhereItem.AppleSong("1559523359", "us"), item("https://music.apple.com/us/album/never-gonna-give-you-up/1559523357?i=1559523359"))
++        assertEquals(ElsewhereItem.AppleSong("1559523359", "de"), item("https://music.apple.com/DE/album/never-gonna-give-you-up/1559523357?l=en&i=1559523359"))
++        assertEquals(ElsewhereItem.AppleSong("1559523359", "gb"), item("https://music.apple.com/gb/song/never-gonna-give-you-up/1559523359"))
++        assertEquals(ElsewhereItem.AppleSong("1559523359", "us"), item("https://geo.music.apple.com/album/never-gonna-give-you-up/1559523357?i=1559523359&app=music"))
++        assertEquals(ElsewhereItem.AppleAlbum("1559523357", "us"), item("https://music.apple.com/us/album/3-originals/1559523357"))
++
++        assertEquals(ElsewhereItem.Shazam("40333609"), item("https://www.shazam.com/track/40333609/never-gonna-give-you-up"))
++        assertEquals(ElsewhereItem.Shazam("40333609"), item("https://www.shazam.com/de-de/song/40333609/never-gonna-give-you-up"))
++
++        assertEquals(ElsewhereItem.TikTokVideo("rickastley", "7123456789012345678"), item("https://www.tiktok.com/@rickastley/video/7123456789012345678"))
++        assertEquals(ElsewhereItem.TikTokSound("Never Gonna Give You Up"), item("https://www.tiktok.com/music/Never-Gonna-Give-You-Up-6705100960446122754"))
++        assertEquals(ElsewhereItem.Short("https://vm.tiktok.com/ZMabcdef/"), item("https://vm.tiktok.com/ZMabcdef/"))
++        assertNull(item("https://open.spotify.com/artist/4PTG3Z6ehGkBFwjybzWkR8"))
++    }
++
++    private fun spotifyPage(entity: String) =
++        """<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":$entity}}}}}</script></html>"""
++
++    @Test fun readsSpotifyAppleAndShazam() {
++        val http = Fake3(onGet = { url ->
++            when {
++                url.contains("embed/track/") -> HttpResult(200, spotifyPage("""{"name":"Never Gonna Give You Up","artists":[{"name":"Rick Astley"}],"duration":213573}"""), emptyMap(), url)
++                url.contains("embed/album/") -> HttpResult(200, spotifyPage("""{"name":"Whenever You Need Somebody","subtitle":"Rick Astley"}"""), emptyMap(), url)
++                url.contains("itunes.apple.com/lookup?id=1559523359") -> HttpResult(200, """{"results":[{"wrapperType":"track","artistName":"Rick Astley","trackName":"Never Gonna Give You Up","trackTimeMillis":213573}]}""", emptyMap(), url)
++                url.contains("itunes.apple.com/lookup?id=1559523357") -> HttpResult(200, """{"results":[{"wrapperType":"collection","artistName":"Rick Astley","collectionName":"3 Originals"}]}""", emptyMap(), url)
++                url.contains("shazam.com") -> HttpResult(200, """{"title":"Never Gonna Give You Up","subtitle":"Rick Astley"}""", emptyMap(), url)
++                else -> HttpResult(404, "", emptyMap(), url)
++            }
++        })
++        val r = ElsewhereReader(http)
++        assertEquals(Found.Song(SourceTrack("Never Gonna Give You Up", listOf("Rick Astley"), 214)), r.read(ElsewhereItem.SpotifyTrack("4PTG3Z6ehGkBFwjybzWkR8")))
++        assertEquals(Found.Album("Whenever You Need Somebody", "Rick Astley"), r.read(ElsewhereItem.SpotifyAlbum("6eUW0wxWtzkFdaEFsTJto6")))
++        assertEquals(Found.Song(SourceTrack("Never Gonna Give You Up", listOf("Rick Astley"), 214)), r.read(ElsewhereItem.AppleSong("1559523359", "us")))
++        assertEquals(Found.Album("3 Originals", "Rick Astley"), r.read(ElsewhereItem.AppleAlbum("1559523357", "us")))
++        assertEquals(Found.Song(SourceTrack("Never Gonna Give You Up", listOf("Rick Astley"), null)), r.read(ElsewhereItem.Shazam("40333609")))
++        assertEquals(Found.Search("Never Gonna Give You Up"), r.read(ElsewhereItem.TikTokSound("Never Gonna Give You Up")))
++        assertEquals(Found.NotASong, r.read(ElsewhereItem.TikTokSound("original sound - someone")))
++    }
++
++    @Test fun shortLinksFollowToTheRealOne() {
++        val http = Fake3(onGet = { url ->
++            if (url.startsWith("https://spotify.link/")) HttpResult(200, "", emptyMap(), "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x")
++            else HttpResult(404, "", emptyMap(), url)
++        })
++        assertEquals(Found.Playlist("37i9dQZF1DXcBWIGoYBM5M"), ElsewhereReader(http).read(ElsewhereItem.Short("https://spotify.link/ZcVGq9dB2Mb")))
++    }
++
++    @Test fun onlyTheServicesOwnAddressesAreAsked() {
++        val http = Fake3(onGet = { url -> HttpResult(200, "", emptyMap(), "https://evil.example/x") })
++        try {
++            ElsewhereReader(http).read(ElsewhereItem.Short("https://spotify.link/ZcVGq9dB2Mb"))
++            throw AssertionError("expected a refusal")
++        } catch (e: java.io.IOException) {
++            assertTrue(e.message!!.contains("redirected"))
++        }
++        assertTrue(http.gets.size == 1)
++    }
++
++    @Test fun readsATikTokSound() {
++        val data = """{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"music":{"title":"Never Gonna Give You Up","authorName":"Rick Astley","duration":213,"original":false}}}}}}"""
++        val html = """<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">$data</script>"""
++        val m = ElsewhereReader(Fake3()).tiktokMusic(html)
++        assertEquals(ElsewhereReader.TikTokMusic.Track(SourceTrack("Never Gonna Give You Up", listOf("Rick Astley"), 213)), m)
++        val own = html.replace("\"original\":false", "\"original\":true")
++        assertEquals(ElsewhereReader.TikTokMusic.Own, ElsewhereReader(Fake3()).tiktokMusic(own))
++        val apple = html.replace("\"original\":false", "\"original\":false,\"tt2dsp\":{\"tt_to_dsp_song_infos\":[{\"SongId\":\"1559523359\"}]}")
++        assertEquals(ElsewhereReader.TikTokMusic.Apple("1559523359"), ElsewhereReader(Fake3()).tiktokMusic(apple))
++    }
++
++    @Test fun albumLinksMatchOnTitleAndArtist() {
++        assertTrue(LinkResolver.sameAlbum("Whenever You Need Somebody", "Album • Rick Astley • 1987", "Whenever You Need Somebody", "Rick Astley"))
++        // A credit with a comma in it matches whole, and the artist may be one of several credited.
++        assertTrue(LinkResolver.sameAlbum("Igor", "Album • Tyler, The Creator • 2019", "IGOR", "Tyler, The Creator"))
++        assertTrue(LinkResolver.sameAlbum("Igor", "Album • Tyler, The Creator & Kali Uchis • 2019", "IGOR", "Tyler, The Creator & Kali Uchis"))
++        assertTrue(LinkResolver.sameAlbum("Collab", "Album • A & B • 2019", "Collab", "B"))
++        assertTrue(!LinkResolver.sameAlbum("Whenever You Need Somebody", "Album • Rick Astley Tribute Band • 2010", "Whenever You Need Somebody", "Rick Astley"))
++        assertTrue(!LinkResolver.sameAlbum("Other Album", "Album • Rick Astley • 1987", "Whenever You Need Somebody", "Rick Astley"))
++    }
++}
++
++class LyricsProvidersTest {
++    @Test fun ttmlTimes() {
++        assertEquals(1500, Ttml.time("1.5s"))
++        assertEquals(120000, Ttml.time("2m"))
++        assertEquals(250, Ttml.time("250ms"))
++        assertEquals(62500, Ttml.time("00:01:02.500"))
++        assertEquals(62500, Ttml.time("1:02.5"))
++        assertEquals(12250, Ttml.time("12.25"))
++        assertEquals(0, Ttml.time(""))
++    }
++
++    private val ttml = """<?xml version="1.0"?>
++        <tt xmlns="http://www.w3.org/ns/ttml">
++        <body><div>
++        <p begin="0:12.000" end="0:15.000" itunes:key="L1"><span begin="0:12.000" end="0:13.000">Hello </span><span begin="0:13.000" end="0:15.000">world</span><span ttm:role="x-bg">(ooh)</span></p>
++        <p begin="0:01.500" end="0:03.000">First   line</p>
++        <p end="0:20.000"><span begin="0:16.000">From a span</span></p>
++        <p begin="0:30.000"></p>
++        </div></body></tt>"""
++
++    @Test fun ttmlLinesEvenWithUndeclaredPrefixes() {
++        val lines = Ttml.parse(ttml)
++        assertEquals(listOf(1500L, 12000L, 16000L), lines.map { it.startMs })
++        assertEquals(listOf("First line", "Hello world", "From a span"), lines.map { it.text })
++        assertTrue(Ttml.parse("not xml at all").isEmpty())
++    }
++
++    @Test fun qrcLines() {
++        val qrc = "[ti:Song]\n[0,2000]Song - Artist(0,2000)\n[2000,3000]Hel(2000,500)lo (2500,500)world(3000,2000)\n[5000,2000]作词 : Someone(5000,2000)\n[7000,3000]Second(7000,1000) line(8000,2000)\n"
++        val lines = Qrc.parse(qrc, "Song", "Artist")
++        assertEquals(listOf(2000L, 7000L), lines.map { it.startMs })
++        assertEquals(listOf("Hello world", "Second line"), lines.map { it.text })
++        val wrapped = "<?xml version=\"1.0\"?><QrcInfos><Lyric_1 LyricType=\"1\" LyricContent=\"[1000,500]Hi(1000,500)\n[2000,500]There(2000,500)\"/></QrcInfos>"
++        assertEquals(listOf("Hi", "There"), Qrc.parse(wrapped, "x", "y").map { it.text })
++    }
++
++    private fun event(name: String, data: JSONObject) = "event: $name\ndata: $data\n\n"
++
++    private fun stream(withTtml: Boolean = true): String {
++        val sb = StringBuilder()
++        sb.append(event("metadata", JSONObject().put("song", "Song").put("artist", "Artist").put("duration", "200")))
++        sb.append(event("result", JSONObject().put("provider", "lrclib").put("results",
++            JSONObject().put("synced", "[00:01.00]lrc line").put("plain", "plain words"))))
++        sb.append(event("result", JSONObject().put("provider", "kugou").put("results",
++            JSONObject().put("lyrics", JSONObject().put("lyrics", "[00:03.00]kugou line").toString()))))
++        if (withTtml) {
++            sb.append(event("result", JSONObject().put("provider", "golyrics").put("results",
++                JSONObject().put("lyrics", JSONObject().put("ttml", "<tt><body><div><p begin=\"2s\">ttml line</p></div></body></tt>").toString()))))
++        }
++        sb.append("event: done\ndata: [DONE]\n\n")
++        return sb.toString()
++    }
++
++    @Test fun streamProvidersAndPreference() {
++        assertTrue(LyricsStream.clean(stream()))
++        assertTrue(!LyricsStream.clean(stream() + "event: error\ndata: {}\n\n"))
++        assertTrue(!LyricsStream.clean(""))
++        val all = LyricsStream.parse(stream(), "Song", "Artist", 200)
++        assertEquals(setOf("lrclib", "kugou", "golyrics"), all.map { it.provider }.toSet())
++        val best = LyricsStream.best(all)!!
++        assertTrue(best.synced)
++        assertEquals("ttml line", best.lines[0].text)
++        assertEquals("Better Lyrics", best.source)
++        // Without Better Lyrics, LRCLib's synced lines come before KuGou's.
++        val next = LyricsStream.best(LyricsStream.parse(stream(withTtml = false), "Song", "Artist", 200))!!
++        assertEquals("lrc line", next.lines[0].text)
++        assertEquals("LRCLib", next.source)
++        // Only plain words: still something.
++        val plain = LyricsStream.best(LyricsStream.parse(event("result", JSONObject().put("provider", "lrclib").put("results", JSONObject().put("plain", "just words"))), "S", "A", null))!!
++        assertTrue(!plain.synced)
++    }
++
++    private val lrclibBody = JSONArray().put(JSONObject().put("duration", 200.0).put("syncedLyrics", "[00:01.00]from lrclib directly")).toString()
++
++    @Test fun serviceUsesTheProxy() {
++        val http = Fake3(onForm = { url, _ -> assertTrue(url == "https://lyrics.aerimusic.app/v2/lyrics"); HttpResult(200, stream(), emptyMap()) })
++        val svc = LyricsService(http, LrcLib(http, "ua"), "ua")
++        val l = svc.find("vid123", "Song", "Artist", "Album", 200)!!
++        assertEquals("ttml line", l.lines[0].text)
++        val form = http.forms.single()
++        assertEquals("vid123", form["videoId"])
++        assertEquals("Song", form["song"])
++        assertEquals("200", form["duration"])
++        assertEquals("Album", form["album"])
++        assertEquals("false", form["alwaysFetchMetadata"])
++    }
++
++    @Test fun serviceFallsBackToLrclibAndRestsABrokenProxy() {
++        var now = 1_000_000L
++        val http = Fake3(
++            onForm = { _, _ -> HttpResult(503, "busy", emptyMap()) },
++            onGet = { HttpResult(200, lrclibBody, emptyMap()) },
++        )
++        val svc = LyricsService(http, LrcLib(http, "ua"), "ua", clock = { now })
++        assertEquals("from lrclib directly", svc.find("v", "Song", "Artist", null, 200)!!.lines[0].text)
++        assertEquals(1, http.forms.size)
++        // It rests for a minute: no second try, still answered.
++        assertEquals("from lrclib directly", svc.find("v", "Song", "Artist", null, 200)!!.lines[0].text)
++        assertEquals(1, http.forms.size)
++        now += 61_000
++        svc.find("v", "Song", "Artist", null, 200)
++        assertEquals(2, http.forms.size)
++    }
++}
++
++class ParsersMoreTest {
++    @Test fun speedDialGridReplacesTheOldCarousel() {
++        val lockupSong = """{"lockupViewModel":{"contentType":"LOCKUP_CONTENT_TYPE_SPEED_DIAL",
++          "metadata":{"lockupMetadataViewModel":{"title":{"content":"Song A"},"metadata":{"contentMetadataViewModel":{"metadataRows":[
++            {"metadataParts":[{"text":{"content":"Artist X & Artist Y","commandRuns":[
++              {"startIndex":0,"length":8,"onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UC1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}},
++              {"startIndex":11,"length":8,"onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UC2","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}}]}}]}]}}}},
++          "contentImage":{"thumbnailViewModel":{"image":{"sources":[{"url":"https://lh3.googleusercontent.com/a=w60-h60-l90-rj"}]}}},
++          "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{"watchEndpoint":{"videoId":"vid1"}}}}}}}"""
++        val lockupAlbum = """{"lockupViewModel":{"metadata":{"lockupMetadataViewModel":{"title":{"content":"Album B"}}},
++          "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"MPREb_1"}}}}}}}"""
++        val grid = JSONObject("""{"musicGridCarouselShelfViewModel":{"header":{"sectionHeaderViewModel":{"headline":{"content":"Speed dial"}}},"contents":[$lockupSong,$lockupAlbum]}}""")
++        val oldDial = JSONObject("""{"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Speed dial"}]}}},"contents":[
++          {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Old"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_9"}}}}]}}""")
++        val other = JSONObject("""{"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Mixed for you"}]}}},"contents":[
++          {"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Mix"}]},"navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_8"}}}}]}}""")
++        val shelves = Parsers.shelves(listOf(oldDial, grid, other))
++        assertEquals(listOf("Speed dial", "Mixed for you"), shelves.map { it.title })
++        val dial = shelves[0].entries
++        val song = dial[0] as Track
++        assertEquals("vid1", song.videoId)
++        assertEquals(listOf("Artist X", "Artist Y"), song.artists)
++        assertEquals("https://lh3.googleusercontent.com/a=w400-h400-l90-rj", song.thumb)
++        val album = dial[1] as Card
++        assertEquals(CardKind.ALBUM, album.kind)
++        assertEquals("MPREb_1", album.browseId)
++        // With no grid the carousel stays.
++        assertEquals(listOf("Speed dial"), Parsers.shelves(listOf(oldDial)).map { it.title })
++    }
++
++    @Test fun loadMoreTokenFromAListOfCommands() {
++        val plain = JSONObject("""{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"T1"}}}}""")
++        val several = JSONObject("""{"continuationItemRenderer":{"continuationEndpoint":{"commandExecutorCommand":{"commands":[{"showPopup":{}},{"continuationCommand":{"token":"T2"}}]}}}}""")
++        assertEquals("T1", Parsers.itemToken(listOf(plain)))
++        assertEquals("T2", Parsers.itemToken(listOf(several)))
++        assertNull(Parsers.itemToken(emptyList()))
++    }
++
++    @Test fun suggestions() {
++        val v = JSONObject("""{"contents":[{"searchSuggestionsSectionRenderer":{"contents":[
++          {"historySuggestionRenderer":{"suggestion":{"runs":[{"text":"daft "},{"text":"punk"}]}}},
++          {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"daft punk"}]}}},
++          {"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"daft punk get lucky"}]}}}]}}]}""")
++        assertEquals(listOf("daft punk", "daft punk get lucky"), Parsers.suggestions(v))
++    }
++
++    @Test fun suggestionsCallIsAsked() {
++        val seen = ArrayList<String>()
++        val http = Fake3(
++            onGet = { HttpResult(200, "\"VISITOR_DATA\":\"V\"", emptyMap()) },
++            onPost = { url, body -> seen.add(url + " " + body); HttpResult(200, """{"contents":[{"searchSuggestionsSectionRenderer":{"contents":[{"searchSuggestionRenderer":{"suggestion":{"runs":[{"text":"abc"}]}}}]}}]}""", emptyMap()) },
++        )
++        assertEquals(listOf("abc"), YtmApi(http).suggestions("ab"))
++        assertTrue(seen[0].contains("music/get_search_suggestions"))
++        assertTrue(seen[0].contains("\"input\":\"ab\""))
++        assertTrue(YtmApi(http).suggestions("  ").isEmpty())
++    }
++}
++
++class ExportTest {
++    private val tracks = listOf(
++        Track("abc", "東京, \"live\"\nEncore", listOf("Björk", "Sigur Rós"), "Album", 125),
++        Track("def", "=SUM(1)", listOf("-X"), null, null),
++    )
++
++    @Test fun csvKeepsUnicodeQuotesAndGuardsFormulas() {
++        val csv = PlaylistExport.csv(tracks)
++        assertTrue(csv.startsWith("\uFEFFposition,title,artists,album,durationSeconds,videoId,url\r\n"))
++        assertTrue(csv.contains("1,\"東京, \"\"live\"\"\nEncore\",\"Björk, Sigur Rós\",\"Album\",125,\"abc\",\"https://music.youtube.com/watch?v=abc\"\r\n"))
++        assertTrue(csv.contains("2,\"'=SUM(1)\",\"'-X\",\"\",,\"def\","))
++        // What it writes, the importer reads back.
++        val back = Importer.fromCsv(csv)!!
++        assertEquals("東京, \"live\"\nEncore", back.tracks[0].name)
++        assertEquals(125, back.tracks[0].durationSec)
++    }
++
++    @Test fun jsonAndTotalTime() {
++        val page = CollectionPage("VLPLx", false, "My list", "", null, "desc", tracks, null, "PLx")
++        val j = JSONObject(PlaylistExport.json(page))
++        assertEquals("My list", j.getString("name"))
++        assertEquals("PLx", j.getString("id"))
++        assertEquals(2, j.getInt("trackCount"))
++        assertEquals("abc", j.getJSONArray("tracks").getJSONObject(0).getString("videoId"))
++        assertTrue(j.getJSONArray("tracks").getJSONObject(1).isNull("album"))
++        assertEquals("3 min", PlaylistExport.totalTime(listOf(Track("a", "t", emptyList(), null, 150))))
++        assertEquals("1 hr 12 min", PlaylistExport.totalTime(listOf(Track("a", "t", emptyList(), null, 4320))))
++        assertEquals("2 hr", PlaylistExport.totalTime(listOf(Track("a", "t", emptyList(), null, 7200))))
++        assertNull(PlaylistExport.totalTime(listOf(Track("a", "t", emptyList()))))
++    }
++}

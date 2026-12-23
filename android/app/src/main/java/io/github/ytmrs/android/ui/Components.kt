@@ -149,16 +149,30 @@ fun TrackRow(track: Track, current: Boolean, vm: AppViewModel?, onClick: () -> U
 
 /** The "more" button of a song: queue, like, playlists, download. */
 @Composable
-fun TrackMenu(vm: AppViewModel, track: Track) {
+fun TrackMenu(vm: AppViewModel, track: Track, player: io.github.ytmrs.android.playback.PlayerState? = null) {
     var open by remember { mutableStateOf(false) }
+    var showTimer by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    if (showTimer && player != null) SleepTimerDialog(vm, player) { showTimer = false }
+    if (showInfo && player != null) SongInfoDialog(player, vm.downloadedIds.contains(track.videoId)) { showInfo = false }
     val signedIn by vm.signedIn.collectAsStateWithLifecycle()
     Box {
         IconButton(onClick = { open = true }) {
             Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; vm.player.playNext(track) })
-            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; vm.player.enqueue(track) })
+            if (player != null) {
+                DropdownMenuItem(
+                    text = { Text(if (player.sleepAt > 0 || player.sleepAtSongEnd) "Sleep timer (on)" else "Sleep timer") },
+                    onClick = { open = false; showTimer = true },
+                )
+                DropdownMenuItem(text = { Text("Song info") }, onClick = { open = false; showInfo = true })
+            } else {
+                DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; vm.player.playNext(track) })
+            }
+            if (player == null) {
+                DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; vm.player.enqueue(track) })
+            }
             if (signedIn) {
                 val liked = track.videoId in vm.likedIds
                 DropdownMenuItem(
@@ -226,4 +240,25 @@ fun formatTime(ms: Long): String {
     val m = (total % 3600) / 60
     val s = total % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+
+/** "Export" for a playlist or album: its songs as a CSV or JSON file, saved where the person picks. */
+@Composable
+fun ExportMenu(vm: AppViewModel, page: io.github.ytmrs.android.core.CollectionPage) {
+    var open by remember { mutableStateOf(false) }
+    val name = io.github.ytmrs.android.core.DownloadNames.sanitize(page.title)
+    val csv = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri -> if (uri != null) vm.exportPlaylist(page, asJson = false, uri = uri) }
+    val json = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri -> if (uri != null) vm.exportPlaylist(page, asJson = true, uri = uri) }
+    Box {
+        androidx.compose.material3.TextButton(onClick = { open = true }, enabled = page.tracks.isNotEmpty()) { Text("Export") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("As CSV") }, onClick = { open = false; csv.launch("$name.csv") })
+            DropdownMenuItem(text = { Text("As JSON") }, onClick = { open = false; json.launch("$name.json") })
+        }
+    }
 }

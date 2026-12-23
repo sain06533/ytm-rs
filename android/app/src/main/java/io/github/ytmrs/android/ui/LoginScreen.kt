@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -31,11 +32,46 @@ private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWe
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun LoginScreen(onCookies: (String) -> Unit) {
+fun LoginScreen(onCookies: (String) -> Unit, onPastedCookies: (String) -> Unit) {
     val callback by rememberUpdatedState(onCookies)
     val sent = remember { mutableStateOf(false) }
 
+    var pasting by remember { mutableStateOf(false) }
+    var pasted by remember { mutableStateOf("") }
+    if (pasting) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pasting = false },
+            title = { Text("Sign in with cookies") },
+            text = {
+                Column {
+                    Text(
+                        "If Google won't let you sign in here: in a computer's browser that's signed in to music.youtube.com, open DevTools (F12), go to Network, click any request to music.youtube.com and copy its \"Cookie\" request header. Paste it below.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = pasted,
+                        onValueChange = { pasted = it },
+                        minLines = 3,
+                        maxLines = 6,
+                        placeholder = { Text("SID=…; SAPISID=…; …") },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pasting = false; onPastedCookies(pasted) },
+                    enabled = pasted.isNotBlank(),
+                ) { Text("Sign in") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { pasting = false }) { Text("Cancel") } },
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
+        androidx.compose.material3.TextButton(onClick = { pasting = true }, modifier = Modifier.padding(horizontal = 4.dp)) {
+            Text("Can't sign in here? Paste cookies instead")
+        }
         Text(
             "Sign in with Google. Your password goes straight to Google; this app keeps only the session it gets back, encrypted on this device.",
             style = MaterialTheme.typography.bodySmall,

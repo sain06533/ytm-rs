@@ -103,7 +103,7 @@ fun NowPlayingScreen(vm: AppViewModel, state: PlayerState, onClose: () -> Unit) 
 
     val mediaId = state.mediaId
     LaunchedEffect(mediaId, state.durationMs > 0) {
-        if (mediaId != null) vm.loadLyrics(mediaId, state.title, state.artist, state.durationMs)
+        if (mediaId != null) vm.loadLyrics(mediaId, state.title, state.artist, state.album, state.durationMs)
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -166,7 +166,8 @@ fun NowPlayingScreen(vm: AppViewModel, state: PlayerState, onClose: () -> Unit) 
                     }
                     TrackMenu(
                         vm,
-                        Track(mediaId, state.title, state.artist.split(", ").filter { it.isNotEmpty() }, null, null, state.artwork),
+                        player = state,
+                        track = Track(mediaId, state.title, state.artist.split(", ").filter { it.isNotEmpty() }, null, null, state.artwork),
                     )
                 }
             }
@@ -252,7 +253,17 @@ private fun LyricsPanel(vm: AppViewModel, state: PlayerState) {
             if (lyrics == null || lyrics.lines.isEmpty()) {
                 Text("No lyrics found for this song", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                LyricLines(vm, lyrics, state.positionMs)
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) { LyricLines(vm, lyrics, state.positionMs) }
+                    lyrics.source?.let {
+                        Text(
+                            "Lyrics: $it",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
             }
         }
     }

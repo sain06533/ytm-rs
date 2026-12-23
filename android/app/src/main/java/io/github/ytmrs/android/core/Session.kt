@@ -26,8 +26,9 @@ class Session(
         return null
     }
 
-    val hasSapisid: Boolean
-        get() = cookieValue("SAPISID") != null || cookieValue("__Secure-3PAPISID") != null
+    /** Whether the cookies carry what music.youtube.com needs: a first-party SAPISID with a value. */
+    val hasAuthCookie: Boolean
+        get() = listOf("SAPISID", "__Secure-1PAPISID").any { !cookieValue(it).isNullOrBlank() }
 
     /** `SAPISIDHASH <ts>_<sha1>` (plus the 1P/3P variants), the way youtube.com signs requests. */
     fun authorization(origin: String, nowSec: Long): String {
